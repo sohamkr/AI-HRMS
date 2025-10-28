@@ -150,6 +150,10 @@ export default function Jobs() {
         job={selectedJob}
         open={dialogOpen}
         onOpenChange={setDialogOpen}
+        onApplicationSuccess={() => {
+          // Refresh jobs list or show success message
+          setJobs(prev => prev.filter(job => job.id !== selectedJob?.id));
+        }}
       />
     </div>
   );

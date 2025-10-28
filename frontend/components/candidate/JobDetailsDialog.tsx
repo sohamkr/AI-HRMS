@@ -12,24 +12,235 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Briefcase, MapPin, DollarSign, Calendar, Building } from 'lucide-react';
 import { toast } from 'sonner';
+import { useState } from 'react';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Label } from '@/components/ui/label';
+import { supabase } from '@/lib/supabase';
+import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/components/AuthProvider';
 
 interface JobDetailsDialogProps {
   job: Job | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onApplicationSuccess?: () => void;
 }
 
-export default function JobDetailsDialog({ job, open, onOpenChange }: JobDetailsDialogProps) {
+export default function JobDetailsDialog({ job, open, onOpenChange, onApplicationSuccess }: JobDetailsDialogProps) {
+  const [showApplicationForm, setShowApplicationForm] = useState(false);
+  const [applicationData, setApplicationData] = useState({
+    first_name: '',
+    last_name: '',
+    email: '',
+    cover_letter: '',
+    resume_url: '',
+    additional_info: '',
+    availability: ''
+  });
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { toast } = useToast();
+  const { user, session } = useAuth();
+
   if (!job) return null;
 
-  const handleApply = () => {
-    toast.success('Application submitted successfully!', {
-      description: `Your application for ${job.title} has been received.`,
-    });
-    onOpenChange(false);
+  const handleApplyClick = () => {
+    setShowApplicationForm(true);
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+
+    try {
+      // Get current user
+      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      if (authError || !user) {
+        throw new Error('Please log in to apply for jobs');
+      }
+
+      // Check if candidate profile exists
+      const { data: candidateData, error: candidateError } = await supabase
+        .from('candidates')
+        .select('*')
+        .eq('user_id', user.id)
+        .single();
+      
+        console.log('Candidate Data:', candidateData);
+        console.log('User ID:', user.id);
+        console.log('Candidate Error:', candidateError);
+
+      if (candidateError || !candidateData) {
+        throw new Error('Candidate profile not found. Please complete your profile first.');
+      }
+
+      // Check if already applied
+      const { data: existingApplication } = await supabase
+        .from('applications')
+        .select('*')
+        .eq('job_id', job.id)
+        .eq('candidate_id', candidateData.id)
+        .single();
+
+      if (existingApplication) {
+        throw new Error('You have already applied for this job');
+      }
+
+      // Submit application
+      const applicationPayload = {
+        first_name: applicationData.first_name,
+        last_name: applicationData.last_name,
+        email: applicationData.email,
+        cover_letter: applicationData.cover_letter || null,
+        resume_url: applicationData.resume_url || null,
+        additional_info: applicationData.additional_info || null,
+        availability: applicationData.availability
+      };
+
+      const token = session?.access_token;
+
+      const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000'}/jobs/${job.id}/apply`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token || ''}`
+        },
+        body: JSON.stringify(applicationPayload)
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.detail || 'Failed to submit application');
+      }
+
+      toast({
+        title: 'Application submitted successfully!',
+        description: `Your application for ${job.title} has been received.`,
+      });
+
+      onApplicationSuccess?.();
+      onOpenChange(false);
+      setShowApplicationForm(false);
+
+    } catch (error: any) {
+      console.error('Application error:', error);
+      toast({
+        title: 'Application failed',
+        description: error.message || 'Failed to submit application. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const daysAgo = Math.floor((new Date().getTime() - new Date(job.postedDate).getTime()) / (1000 * 60 * 60 * 24));
+
+  if (showApplicationForm) {
+    return (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Apply for {job.title}</DialogTitle>
+            <DialogDescription>
+              Please fill out the application form below. All fields marked with * are required.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleFormSubmit} className="space-y-4">
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <Label htmlFor="first_name">First Name *</Label>
+                <Input
+                  id="first_name"
+                  value={applicationData.first_name}
+                  onChange={(e) => setApplicationData(prev => ({ ...prev, first_name: e.target.value }))}
+                  required
+                />
+              </div>
+              <div>
+                <Label htmlFor="last_name">Last Name *</Label>
+                <Input
+                  id="last_name"
+                  value={applicationData.last_name}
+                  onChange={(e) => setApplicationData(prev => ({ ...prev, last_name: e.target.value }))}
+                  required
+                />
+              </div>
+            </div>
+
+            <div>
+              <Label htmlFor="email">Email *</Label>
+              <Input
+                id="email"
+                type="email"
+                value={applicationData.email}
+                onChange={(e) => setApplicationData(prev => ({ ...prev, email: e.target.value }))}
+                required
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="availability">Availability *</Label>
+              <Input
+                id="availability"
+                placeholder="e.g., Immediately, 2 weeks notice, etc."
+                value={applicationData.availability}
+                onChange={(e) => setApplicationData(prev => ({ ...prev, availability: e.target.value }))}
+                required
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="cover_letter">Cover Letter</Label>
+              <Textarea
+                id="cover_letter"
+                placeholder="Tell us why you're interested in this position..."
+                value={applicationData.cover_letter}
+                onChange={(e) => setApplicationData(prev => ({ ...prev, cover_letter: e.target.value }))}
+                rows={4}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="resume_url">Resume URL</Label>
+              <Input
+                id="resume_url"
+                placeholder="https://..."
+                value={applicationData.resume_url}
+                onChange={(e) => setApplicationData(prev => ({ ...prev, resume_url: e.target.value }))}
+              />
+            </div>
+
+            <div>
+              <Label htmlFor="additional_info">Additional Information</Label>
+              <Textarea
+                id="additional_info"
+                placeholder="Any additional information you'd like to share..."
+                value={applicationData.additional_info}
+                onChange={(e) => setApplicationData(prev => ({ ...prev, additional_info: e.target.value }))}
+                rows={3}
+              />
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowApplicationForm(false)}
+                disabled={isSubmitting}
+              >
+                Back
+              </Button>
+              <Button type="submit" disabled={isSubmitting}>
+                {isSubmitting ? 'Submitting...' : 'Submit Application'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -104,7 +315,7 @@ export default function JobDetailsDialog({ job, open, onOpenChange }: JobDetails
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Close
           </Button>
-          <Button onClick={handleApply}>
+          <Button onClick={handleApplyClick}>
             Apply for this position
           </Button>
         </DialogFooter>
