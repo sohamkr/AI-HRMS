@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState, useMemo } from 'react';
-import { Edit, Trash, Search, User, Mail, Building2, UploadCloud, DownloadCloud, Plus } from 'lucide-react';
+import { Edit, Trash, Search, User, Mail, Building2, UploadCloud, DownloadCloud, Plus, ArrowUpRight } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -167,6 +167,7 @@ export default function AdminEmployeesPage() {
         date_of_joining: createData.date_of_joining || null,
         salary: createData.salary || null,
         employment_status: createData.employment_status || 'active',
+        department_id: createData.department_id ?? null,
       };
       const { error } = await supabase.from('employees').insert([insertRow]);
       if (error) throw error;
@@ -180,13 +181,12 @@ export default function AdminEmployeesPage() {
     }
   }
 
-  // CSV parsing (very simple parser; assumes header row and comma-separated)
+  // CSV parsing etc. (kept same as before)
   function parseCSV(text: string) {
     const lines = text.split(/\r?\n/).filter(Boolean);
     if (lines.length < 1) return { headers: [], rows: [] };
     const headers = lines[0].split(',').map((h) => h.trim());
     const rows = lines.slice(1).map((line) => {
-      // split - naive, does not support quoted commas
       const values = line.split(',').map((v) => v.trim());
       const obj: any = {};
       headers.forEach((h, i) => {
@@ -197,7 +197,6 @@ export default function AdminEmployeesPage() {
     return { headers, rows };
   }
 
-  // Bulk import CSV: expects columns matching the employees table (first_name,last_name,email,phone,role,date_of_joining,salary,employment_status)
   async function handleCSVFile(file: File | null) {
     if (!file) return;
     setImporting(true);
@@ -210,7 +209,6 @@ export default function AdminEmployeesPage() {
         return;
       }
 
-      // Map CSV rows to DB columns - best-effort mapping
       const mapped = rows.map((r) => ({
         first_name: r['first_name'] || r['firstname'] || r['FirstName'] || '',
         last_name: r['last_name'] || r['lastname'] || r['LastName'] || '',
@@ -220,9 +218,9 @@ export default function AdminEmployeesPage() {
         date_of_joining: r['date_of_joining'] || r['dateOfJoining'] || null,
         salary: r['salary'] ? Number(r['salary']) : null,
         employment_status: r['employment_status'] || r['status'] || 'active',
+        department_id: r['department_id'] || null,
       }));
 
-      // optionally validate rows
       const invalid = mapped.filter((m) => !m.email || !m.first_name || !m.last_name);
       if (invalid.length) {
         toast({ title: 'Some rows missing required fields', description: `${invalid.length} rows skipped`, variant: 'destructive' });
@@ -236,7 +234,6 @@ export default function AdminEmployeesPage() {
         return;
       }
 
-      // Insert in batches (supabase has limits; do 100 at a time)
       const batchSize = 100;
       for (let i = 0; i < toInsert.length; i += batchSize) {
         const batch = toInsert.slice(i, i + batchSize);
@@ -259,7 +256,6 @@ export default function AdminEmployeesPage() {
     }
   }
 
-  // Export visible employees to CSV (filtered)
   function exportToCSV(rows: Employee[]) {
     if (!rows.length) {
       toast({ title: 'No rows to export', variant: 'destructive' });
@@ -273,9 +269,7 @@ export default function AdminEmployeesPage() {
           .map((h) => {
             const val = (r as any)[h];
             if (val == null) return '';
-            // escape quotes
             const s = String(val).replace(/"/g, '""');
-            // if contains comma or newline, wrap in quotes
             return s.includes(',') || s.includes('\n') ? `"${s}"` : s;
           })
           .join(',')
@@ -291,6 +285,109 @@ export default function AdminEmployeesPage() {
     URL.revokeObjectURL(url);
   }
 
+  // -----------------------------
+  // Promote feature
+  // -----------------------------
+  async function resolveAdminEmployeeId(): Promise<string | null> {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const authEmail = (sessionData as any)?.session?.user?.email ?? null;
+      if (!authEmail) return null;
+      const { data: empRow, error } = await supabase.from('employees').select('id').eq('email', authEmail).maybeSingle();
+      if (error) {
+        console.warn('Failed to resolve admin employees.id:', error);
+        return null;
+      }
+      return (empRow as any)?.id ?? null;
+    } catch (err) {
+      console.error('resolveAdminEmployeeId error:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Promote an employee:
+   * - asks for new role (required)
+   * - asks for promotion date (required)
+   * - optional salary hike percent (if provided, updates employees.salary)
+   * - logs the promotion into `promotions` table
+   */
+  async function handlePromote(emp: Employee) {
+    try {
+      const newRole = window.prompt('Enter new role/title for the employee', emp.role ?? '');
+      if (newRole === null) return; // cancelled
+      const trimmedRole = (newRole || '').trim();
+      if (!trimmedRole) {
+        toast({ title: 'Role required', variant: 'destructive' });
+        return;
+      }
+
+      const defaultDate = new Date().toISOString().slice(0, 10);
+      const promotionDate = window.prompt('Promotion date (YYYY-MM-DD)', defaultDate);
+      if (promotionDate === null) return; // cancelled
+      const dateStr = (promotionDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+        toast({ title: 'Invalid date format', description: 'Use YYYY-MM-DD', variant: 'destructive' });
+        return;
+      }
+
+      const percentStr = window.prompt('Salary hike percent (optional). Enter number like 10 for 10%', '');
+      if (percentStr === null) return; // cancelled
+      const percent = percentStr.trim() === '' ? null : Number(percentStr.trim());
+      if (percent !== null && (isNaN(percent) || percent < 0)) {
+        toast({ title: 'Invalid percent', variant: 'destructive' });
+        return;
+      }
+
+      // compute salary change
+      const oldSalary = emp.salary ? Number(emp.salary as any) : 0;
+      const newSalary = percent !== null ? Math.round((oldSalary * (1 + percent / 100)) * 100) / 100 : oldSalary;
+
+      // attempt to resolve admin employee id for promoted_by
+      const promotedBy = await resolveAdminEmployeeId();
+
+      // Begin update: update employees table and insert promotion log
+      // Update employees row (role + salary if percent provided)
+      const updates: any = { role: trimmedRole };
+      if (percent !== null) updates.salary = newSalary;
+
+      const { error: updateErr } = await supabase.from('employees').update(updates).eq('id', emp.id);
+      if (updateErr) throw updateErr;
+
+      // Insert log into promotions table
+      const promoRow = {
+        employee_id: emp.id,
+        promoted_by: promotedBy,
+        old_role: emp.role ?? null,
+        new_role: trimmedRole,
+        old_salary: oldSalary || null,
+        new_salary: percent !== null ? newSalary : null,
+        percent_increase: percent !== null ? percent : null,
+        promotion_date: dateStr,
+      };
+
+      const { error: promoErr } = await supabase.from('promotions').insert([promoRow]);
+      if (promoErr) {
+        // Promotion log failed — we still updated employee; report but continue
+        console.error('Promotions insert error:', promoErr);
+        // option A — neutral default toast
+      toast({ title: 'Promoted (but failed to log)', description: promoErr.message || '', variant: 'default' });
+
+      } else {
+        toast({ title: 'Employee promoted' });
+      }
+
+      // reload
+      await loadEmployees();
+    } catch (err: any) {
+      console.error('Promote error:', err);
+      toast({ title: 'Failed to promote', description: err?.message ?? String(err), variant: 'destructive' });
+    }
+  }
+
+  // -----------------------------
+  // UI rendering (kept largely same)
+  // -----------------------------
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -339,6 +436,8 @@ export default function AdminEmployeesPage() {
               <Input type="date" placeholder="Date of joining" value={createData.date_of_joining || ''} onChange={(e) => setCreateData((p) => ({ ...p, date_of_joining: e.target.value }))} />
               <Input placeholder="Salary" value={String(createData.salary ?? '')} onChange={(e) => setCreateData((p) => ({ ...p, salary: e.target.value }))} />
               <Input placeholder="Employment status" value={createData.employment_status || ''} onChange={(e) => setCreateData((p) => ({ ...p, employment_status: e.target.value }))} />
+              {/* department_id optional input (if you store department ids elsewhere replace with select) */}
+              <Input placeholder="Department ID (optional)" value={createData.department_id || ''} onChange={(e) => setCreateData((p) => ({ ...p, department_id: e.target.value }))} />
             </div>
 
             <div className="flex gap-2 mt-4">
@@ -390,6 +489,12 @@ export default function AdminEmployeesPage() {
 
                   <div className="flex items-center gap-2">
                     <Badge variant="outline" className="capitalize">{e.employment_status || 'active'}</Badge>
+
+                    {/* PROMOTE BUTTON */}
+                    <Button variant="outline" onClick={() => handlePromote(e)} title="Promote employee" className="flex items-center gap-2">
+                      <ArrowUpRight className="w-4 h-4" /> Promote
+                    </Button>
+
                     <Button variant="ghost" onClick={() => openEdit(e)} title="Edit"><Edit className="w-4 h-4" /></Button>
                     <Button variant="ghost" onClick={() => handleDelete(e)} title="Delete" className="text-red-600"><Trash className="w-4 h-4" /></Button>
                   </div>
