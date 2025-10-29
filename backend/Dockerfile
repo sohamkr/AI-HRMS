@@ -1,7 +1,7 @@
 # =======================
 # Stage 1: Builder
 # =======================
-FROM python:3.11-slim AS builder
+FROM python:3.11-alpine AS builder
 
 # Set working directory
 WORKDIR /app
@@ -11,9 +11,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential \
- && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache build-base cmake linux-headers
 
 # Copy only requirements to leverage Docker cache
 COPY requirements.txt .
@@ -27,7 +25,7 @@ COPY . .
 # =======================
 # Stage 2: Runtime
 # =======================
-FROM python:3.11-slim
+FROM python:3.11-alpine
 
 WORKDIR /app
 

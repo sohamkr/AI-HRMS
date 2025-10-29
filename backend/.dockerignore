@@ -5,3 +5,12 @@ __pycache__/
 venv
 .pytest_cache
 scripts/sql/
+README.md
+scripts/
+testing/
+*.pdf
+*.pkl
+.git/
+node_modules/
+*.log
+*.tmp
