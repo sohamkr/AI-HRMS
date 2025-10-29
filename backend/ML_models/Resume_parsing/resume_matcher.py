@@ -1,17 +1,23 @@
 import os
 import json
-import pymupdf
+import time
+from typing import List, Dict, Any
+import pymupdf  
 from sentence_transformers import SentenceTransformer, util
 from langchain_groq import ChatGroq
 from langchain.prompts import PromptTemplate
 from langchain.output_parsers import ResponseSchema, StructuredOutputParser
 from supabase import create_client
 from dotenv import load_dotenv
+import pprint
+
 
 # ======================================================
-# Load Env & Models
+# 1️⃣ Load Environment & Initialize Models
 # ======================================================
+
 load_dotenv()
+
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
@@ -26,7 +32,7 @@ llm = ChatGroq(model="llama-3.1-8b-instant", api_key=GROQ_API_KEY)
 jd_embedding_cache = {}
 
 # ======================================================
-# Utilities
+# 3️⃣ Embedding Utilities
 # ======================================================
 def extract_text_from_pdf(file_path: str) -> str:
     text = []
@@ -38,6 +44,7 @@ def extract_text_from_pdf(file_path: str) -> str:
     return "\n".join(text).strip()
 
 def get_jd_embedding(jd_text: str):
+    """Return cached or new embedding for the JD."""
     if jd_text in jd_embedding_cache:
         return jd_embedding_cache[jd_text]
     emb = embedder.encode(jd_text, convert_to_tensor=True)
@@ -51,21 +58,23 @@ def get_parser_and_prompt():
         ResponseSchema(name="missing_skills", description="List of missing skills compared to JD."),
         ResponseSchema(name="summary", description="A concise summary of the candidate’s resume including skills(this should include all the skills), projects and achievements."),
     ]
-    parser = StructuredOutputParser.from_response_schemas(schemas)
-    fmt = parser.get_format_instructions()
+
+    structured_parser = StructuredOutputParser.from_response_schemas(response_schemas)
+    format_instructions = structured_parser.get_format_instructions()
 
     prompt = PromptTemplate(
         template=(
             "You are an AI HR evaluator. Compare the candidate's resume with the job description "
             "and return a JSON object strictly following this format:\n\n"
             "{format_instructions}\n\n"
+            "Do NOT include explanations or any text outside the JSON.\n\n"
             "Job Description:\n{jd_text}\n\n"
             "Candidate Resume:\n{resume_text}"
         ),
         input_variables=["jd_text", "resume_text"],
-        partial_variables={"format_instructions": fmt},
+        partial_variables={"format_instructions": format_instructions},
     )
-    return parser, prompt
+    return prompt, structured_parser
 
 # ======================================================
 # 1️⃣ Store Parsed Resume

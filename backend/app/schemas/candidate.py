@@ -1,5 +1,5 @@
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, Union
 
 class CandidateSettings(BaseModel):
     first_name: str
@@ -14,8 +14,8 @@ class CandidateSettings(BaseModel):
     bio: Optional[str] = None
     profile_picture_url: Optional[str] = None
     cover_photo_url: Optional[str] = None
-    education: str = []
-    work_experience: Optional[List[str]] = []
+    education: Union[str, List[str]] = []
+    work_experience: Union[str, List[str]] = []
     certifications: Optional[List[str]] = []
     languages_known: Optional[List[str]] = []
     location: Optional[str] = None

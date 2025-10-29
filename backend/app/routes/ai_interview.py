@@ -1,6 +1,7 @@
 # backend/app/routes/ai_interview.py
 from fastapi import APIRouter, HTTPException
 import sys, os
+# from ..schemas.ai_interview_schema import ConversationRequest, AnalysisRequest, Message 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from ML_models.ai_video_interview.pipeline import run_full_analysis
 from app.schemas.ai_interview_schema import ConversationRequest, AnalysisRequest, Message
@@ -8,8 +9,8 @@ from ML_models.ai_video_interview.interview_agent import conversation_agent
 
 # Create a router instance with a prefix and tags for organization/documentation
 router = APIRouter(
-    prefix="/ai-interview", 
-    tags=["interview"]
+    prefix="/interview", # All routes in this file will start with /ai-interview
+    tags=["interview"] # Tag for FastAPI automatic docs
 )
 
 @router.post("/conversation", response_model=Message) # Use Message schema for response type hint
