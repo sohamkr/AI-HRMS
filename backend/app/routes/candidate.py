@@ -2,7 +2,8 @@ from fastapi import APIRouter, HTTPException, Depends, status
 from fastapi.security import HTTPBearer
 from app.supabase_client import supabase
 from app.schemas.candidate import CandidateSettings, CandidateSettingsUpdate, CandidateSettingsResponse, CandidateSettings
-from typing import Optional
+from app.schemas.application import JobApplicationResponse
+from typing import Optional, List
 
 
 security = HTTPBearer()
@@ -178,3 +179,26 @@ def create_candidate_profile(
         raise
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to create profile: {str(e)}")
+
+@router.get("/applications/{candidate_id}", response_model=List[JobApplicationResponse])
+def get_applications_by_candidate_id(candidate_id: str, current_user: dict = Depends(get_current_user)):
+    try:
+        # Verify the authenticated user is the candidate
+        candidate_response = supabase.table("candidates").select("*").eq("user_id", current_user.id).execute()
+        if not candidate_response.data:
+            raise HTTPException(status_code=404, detail="Candidate profile not found")
+
+        user_candidate_id = candidate_response.data[0]['id']
+        if user_candidate_id != candidate_id:
+            raise HTTPException(status_code=403, detail="Access denied. You can only view your own applications.")
+
+        # Fetch applications for the specified candidate_id
+        response = supabase.table("applications").select("*").eq("candidate_id", candidate_id).execute()
+
+        applications = response.data
+        return [JobApplicationResponse(**app) for app in applications]
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to fetch applications: {str(e)}")

@@ -24,12 +24,14 @@ export default function Applications() {
       setError(null);
 
       // Get current user
+      const token = await supabase.auth.getSession();
+
       const { data: { user }, error: authError } = await supabase.auth.getUser();
       if (authError || !user) {
         throw new Error('Please log in to view your applications');
       }
 
-      // Get candidate ID from candidates table
+      // Get candidate profile to retrieve candidate_id
       const { data: candidateData, error: candidateError } = await supabase
         .from('candidates')
         .select('id')
@@ -37,31 +39,21 @@ export default function Applications() {
         .single();
 
       if (candidateError || !candidateData) {
-        throw new Error('Candidate profile not found. Please complete your profile first.');
+        throw new Error('Candidate profile not found');
       }
 
-      // Fetch applications with job details
-      const { data: applicationsData, error: applicationsError } = await supabase
-        .from('applications')
-        .select(`
-          *,
-          job_postings!inner(
-            id,
-            title,
-            location,
-            employment_type,
-            salary_range,
-            department_id,
-            companies!inner(name)
-          )
-        `)
-        .eq('candidate_id', candidateData.id)
-        .order('applied_at', { ascending: false });
-
-      if (applicationsError) {
-        throw applicationsError;
+      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/candidate/applications/${candidateData.id}`, {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token.data.session?.access_token}`
+        }
+      });
+      const applicationsData = await response.json();
+      console.log("Data:", applicationsData);
+      if (!response.ok) {
+        throw new Error(applicationsData.message || 'Failed to fetch applications');
       }
-
       // Transform data to match frontend interface
       const transformedApplications: Application[] = applicationsData.map(app => ({
         ...app,

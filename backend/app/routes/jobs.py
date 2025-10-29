@@ -129,25 +129,3 @@ def apply_for_job(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to apply for job: {str(e)}")
 
-
-# Get Applications for Current Candidate
-@router.get("/applications/me", response_model=List[JobApplicationResponse])
-def get_my_applications(current_user = Depends(get_current_candidate)):
-    try:
-        # Get candidate ID
-        candidate_response = supabase.table("candidates").select("*").eq("email", current_user.email).execute()
-        if not candidate_response.data:
-            return []
-
-        candidate_id = candidate_response.data[0]['id']
-
-        # Get applications with job details
-        response = supabase.table("applications").select("""
-            *,
-            job_postings!inner(title, department_id, location, employment_type, salary_range)
-        """).eq("candidate_id", candidate_id).execute()
-
-        return [JobApplicationResponse(**app) for app in response.data]
-
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to fetch applications: {str(e)}")
