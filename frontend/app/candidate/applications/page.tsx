@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { Application, ApplicationStatus } from '@/types/job';
 import ApplicationCard from '@/components/candidate/ApplicationCard';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/components/AuthProvider';
 
 export default function Applications() {
   const [activeTab, setActiveTab] = useState<string>('all');
@@ -13,6 +14,7 @@ export default function Applications() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
+  const { user, session } = useAuth();
 
   useEffect(() => {
     fetchApplications();
@@ -23,11 +25,7 @@ export default function Applications() {
       setLoading(true);
       setError(null);
 
-      // Get current user
-      const token = await supabase.auth.getSession();
-
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
-      if (authError || !user) {
+      if (!user || !session) {
         throw new Error('Please log in to view your applications');
       }
 
@@ -46,7 +44,7 @@ export default function Applications() {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.data.session?.access_token}`
+          'Authorization': `Bearer ${session.access_token}`
         }
       });
       const applicationsData = await response.json();
@@ -55,7 +53,7 @@ export default function Applications() {
         throw new Error(applicationsData.message || 'Failed to fetch applications');
       }
       // Transform data to match frontend interface
-      const transformedApplications: Application[] = applicationsData.map(app => ({
+      const transformedApplications: Application[] = applicationsData.map((app: any) => ({
         ...app,
         job: {
           id: app.job_postings.id,

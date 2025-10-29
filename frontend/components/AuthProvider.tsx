@@ -64,6 +64,7 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
 
         console.log('Auth event:', event, 'path:', pathname);
 
+        // Only redirect if we're on auth page and have a session
         if (session && pathname === '/auth') {
           const role = session.user.user_metadata?.role || 'employee';
           const rolePage = getRolePage(role);
@@ -77,7 +78,13 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
     return () => subscription.unsubscribe();
   }, [router, pathname]);
 
-  // TAB COUNT & unload handling:
+  // Log role changes only when role actually changes
+  useEffect(() => {
+    const role = user?.user_metadata?.role || 'employee';
+    console.log('Role:', role);
+  }, [user?.user_metadata?.role]);
+
+  // TAB COUNT & unload handling: Simplified to prevent premature session clearing
   useEffect(() => {
     const TAB_COUNT_KEY = 'hrms_open_tabs';
     // helper to read/write count
@@ -100,37 +107,24 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
         const next = Math.max(0, current - 1);
         writeCount(next);
 
-        // if this was the last open tab, clear session and attempt sign out
+        // Only clear session if this is truly the last tab
+        // Remove aggressive session clearing to prevent refresh issues
         if (next === 0) {
-          // best-effort sign out; may not complete in every browser
+          // Just clear local storage, don't force sign out
           try {
-            // synchronous cleanup
             localStorage.removeItem('supabase.auth.token');
             localStorage.removeItem('sb:auth-token');
             sessionStorage.clear();
-            // attempt async sign out (may be canceled by browser)
-            void supabase.auth.signOut();
           } catch (err) {
-            console.error('Error during unload signOut:', err);
+            console.error('Error during cleanup:', err);
           }
         }
       } catch (err) {
         console.error('Error handling beforeunload', err);
       }
-
-      // No need to call preventDefault here unless you want a confirm dialog.
     };
 
     window.addEventListener('beforeunload', handleBeforeUnload);
-
-    // Also listen for 'storage' events so other tabs can react if needed (optional)
-    const onStorage = (e: StorageEvent) => {
-      if (e.key === TAB_COUNT_KEY) {
-        // optional: we could update local state if we cared about number of open tabs
-        // console.log('tab count changed:', e.newValue);
-      }
-    };
-    window.addEventListener('storage', onStorage);
 
     // cleanup on unmount (react unmount, not tab close)
     return () => {
@@ -145,7 +139,6 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
             localStorage.removeItem('supabase.auth.token');
             localStorage.removeItem('sb:auth-token');
             sessionStorage.clear();
-            void supabase.auth.signOut();
           } catch (err) {
             console.error('Error during cleanup signOut:', err);
           }
@@ -155,7 +148,6 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
       }
 
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -172,7 +164,6 @@ export default function AuthProvider({ children }: { children: React.ReactNode }
 
   const renderLayout = () => {
     const role = user?.user_metadata?.role || 'employee';
-    console.log('Role:', role);
 
     switch (role) {
       case 'admin':
