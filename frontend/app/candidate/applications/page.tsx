@@ -40,7 +40,7 @@ export default function Applications() {
         throw new Error('Candidate profile not found');
       }
 
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/candidate/applications/${candidateData.id}`, {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000'}/candidate/applications/${candidateData.id}`, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
@@ -54,15 +54,15 @@ export default function Applications() {
       }
       // Transform data to match frontend interface
       const transformedApplications: Application[] = applicationsData.map((app: any) => ({
-        ...app,
+        id: app.id,
         job: {
-          id: app.job_postings.id,
-          title: app.job_postings.title,
-          company: app.job_postings.companies.name,
-          location: app.job_postings.location,
-          type: app.job_postings.employment_type,
+          id: app.job_postings?.id || '',
+          title: app.title || app.job_postings?.title || '',
+          company: app.job_postings?.companies?.name || '',
+          location: app.job_postings?.location || '',
+          type: app.job_postings?.employment_type || '',
           experience: '', // Not available in current schema
-          salary: app.job_postings.salary_range,
+          salary: app.job_postings?.salary_range || '',
           description: '', // Not available in current schema
           requirements: [], // Not available in current schema
           postedDate: '', // Not available in current schema

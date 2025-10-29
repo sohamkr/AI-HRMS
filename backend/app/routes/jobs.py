@@ -106,10 +106,15 @@ def apply_for_job(
         if existing_application.data:
             raise HTTPException(status_code=400, detail="You have already applied for this job")
 
+        # Fetch job title
+        job_data = job_response.data[0]
+        job_title = job_data.get('title', '')
+
         # Create application
         application_data = {
             'job_id': job_id,
             'candidate_id': candidate_id,
+            'title': job_title,
             'availability': application.availability,
             'cover_letter': application.cover_letter,
             'resume_url': application.resume_url,

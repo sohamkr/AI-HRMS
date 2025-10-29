@@ -18,6 +18,7 @@ export interface Application {
   id: string;
   job_id: string;
   candidate_id: string;
+  title: string | null;
   ai_score: number | null;
   match_reason: string | null;
   screening_status: string;
