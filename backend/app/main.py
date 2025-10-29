@@ -160,10 +160,26 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.redis_client import redis_client
 
 from app.routes import auth, hr, public, jobs, candidate, ai_interview, resume_parsing
 
-app = FastAPI(title="HRMS Main API")
+async def lifespan(app: FastAPI):
+    # Startup
+    try:
+        if redis_client.redis.ping():
+            print("✓ Upstash Redis connected successfully!")
+        else:
+            print("✗ Upstash Redis connection failed")
+    except Exception as e:
+        print(f"✗ Upstash Redis connection error: {e}")
+
+    yield
+
+    # Shutdown (optional cleanup)
+    print("Shutting down...")
+
+app = FastAPI(lifespan=lifespan, title="HRMS Main API")
 
 
 origins = [

@@ -180,7 +180,7 @@ def create_candidate_profile(
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to create profile: {str(e)}")
 
-@router.get("/applications/{candidate_id}", response_model=List[JobApplicationResponse])
+@router.get("/applications/{candidate_id}")
 def get_applications_by_candidate_id(candidate_id: str, current_user: dict = Depends(get_current_user)):
     try:
         # Verify the authenticated user is the candidate
@@ -192,11 +192,11 @@ def get_applications_by_candidate_id(candidate_id: str, current_user: dict = Dep
         if user_candidate_id != candidate_id:
             raise HTTPException(status_code=403, detail="Access denied. You can only view your own applications.")
 
-        # Fetch applications for the specified candidate_id
-        response = supabase.table("applications").select("*").eq("candidate_id", candidate_id).execute()
+        # Fetch applications for the specified candidate_id with joined job_postings and companies
+        response = supabase.table("applications").select("*, job_postings(*, companies(*))").eq("candidate_id", candidate_id).execute()
 
         applications = response.data
-        return [JobApplicationResponse(**app) for app in applications]
+        return applications
 
     except HTTPException:
         raise

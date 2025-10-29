@@ -19,6 +19,7 @@ class JobApplicationResponse(BaseModel):
     id: str
     job_id: str
     candidate_id: str
+    title: Optional[str] = None
     ai_score: Optional[float] = None
     match_reason: Optional[str] = None
     screening_status: str

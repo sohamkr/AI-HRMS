@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { Application, ApplicationStatus } from '@/types/job';
 import ApplicationCard from '@/components/candidate/ApplicationCard';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/components/AuthProvider';
 
 export default function Applications() {
   const [activeTab, setActiveTab] = useState<string>('all');
@@ -13,6 +14,7 @@ export default function Applications() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const { toast } = useToast();
+  const { user, session } = useAuth();
 
   useEffect(() => {
     fetchApplications();
@@ -23,11 +25,7 @@ export default function Applications() {
       setLoading(true);
       setError(null);
 
-      // Get current user
-      const token = await supabase.auth.getSession();
-
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
-      if (authError || !user) {
+      if (!user || !session) {
         throw new Error('Please log in to view your applications');
       }
 
@@ -42,11 +40,11 @@ export default function Applications() {
         throw new Error('Candidate profile not found');
       }
 
-      const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/candidate/applications/${candidateData.id}`, {
+      const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000'}/candidate/applications/${candidateData.id}`, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token.data.session?.access_token}`
+          'Authorization': `Bearer ${session.access_token}`
         }
       });
       const applicationsData = await response.json();
@@ -55,16 +53,16 @@ export default function Applications() {
         throw new Error(applicationsData.message || 'Failed to fetch applications');
       }
       // Transform data to match frontend interface
-      const transformedApplications: Application[] = applicationsData.map(app => ({
-        ...app,
+      const transformedApplications: Application[] = applicationsData.map((app: any) => ({
+        id: app.id,
         job: {
-          id: app.job_postings.id,
-          title: app.job_postings.title,
-          company: app.job_postings.companies.name,
-          location: app.job_postings.location,
-          type: app.job_postings.employment_type,
+          id: app.job_postings?.id || '',
+          title: app.title || app.job_postings?.title || '',
+          company: app.job_postings?.companies?.name || '',
+          location: app.job_postings?.location || '',
+          type: app.job_postings?.employment_type || '',
           experience: '', // Not available in current schema
-          salary: app.job_postings.salary_range,
+          salary: app.job_postings?.salary_range || '',
           description: '', // Not available in current schema
           requirements: [], // Not available in current schema
           postedDate: '', // Not available in current schema
