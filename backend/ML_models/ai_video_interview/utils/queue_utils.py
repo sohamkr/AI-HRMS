@@ -44,5 +44,10 @@ celery_app.conf.update(
 )
 
 # 👇 make sure the task module is imported and registered
-celery_app.autodiscover_tasks(["ML_models.ai_video_interview"])
+celery_app.autodiscover_tasks([
+    "ML_models.ai_video_interview",
+    "ML_models.resume_parsing"
+])
 import ML_models.ai_video_interview.pipeline 
+import ML_models.resume_parsing.pipeline
+

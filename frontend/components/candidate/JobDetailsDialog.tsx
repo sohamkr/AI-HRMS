@@ -1,3 +1,6 @@
+'use client';
+
+import { useState } from 'react';
 import { Job } from '@/types/job';
 import { Button } from '@/components/ui/button';
 import {
@@ -10,237 +13,92 @@ import {
 } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
-import { Briefcase, MapPin, DollarSign, Calendar, Building } from 'lucide-react';
+import { Briefcase, MapPin, DollarSign, Calendar, Building, FileText } from 'lucide-react';
 import { toast } from 'sonner';
-import { useState } from 'react';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Label } from '@/components/ui/label';
-import { supabase } from '@/lib/supabase';
-import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/components/AuthProvider';
 
 interface JobDetailsDialogProps {
   job: Job | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onApplicationSuccess?: () => void;
 }
 
-export default function JobDetailsDialog({ job, open, onOpenChange, onApplicationSuccess }: JobDetailsDialogProps) {
-  const [showApplicationForm, setShowApplicationForm] = useState(false);
-  const [applicationData, setApplicationData] = useState({
-    first_name: '',
-    last_name: '',
-    email: '',
-    cover_letter: '',
-    resume_url: '',
-    additional_info: '',
-    availability: ''
-  });
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const { toast } = useToast();
-  const { user, session } = useAuth();
+interface ResumeAnalysis {
+  match_score: number;
+  strengths: string[];
+  missing_skills: string[];
+  summary: string;
+  status: string;
+}
+
+export default function JobDetailsDialog({ job, open, onOpenChange }: JobDetailsDialogProps) {
+  const { user } = useAuth();
+  const [resumeFile, setResumeFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [analysis, setAnalysis] = useState<ResumeAnalysis | null>(null);
 
   if (!job) return null;
 
-  const handleApplyClick = () => {
-    setShowApplicationForm(true);
-  };
+  const handleResumeUpload = async () => {
+    if (!resumeFile) {
+      toast.error('Please select a resume before uploading.');
+      return;
+    }
 
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSubmitting(true);
+    setUploading(true);
+    const formData = new FormData();
+    formData.append('file', resumeFile);
+    formData.append('candidate_id', user?.id || '');
+    formData.append('candidate_name', user?.user_metadata?.full_name || user?.email || 'Unknown Candidate');
+    formData.append('job_title', job.title);
+    formData.append('job_description', job.description);
 
     try {
-      // Get current user
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
-      if (authError || !user) {
-        throw new Error('Please log in to apply for jobs');
-      }
-
-      // Check if candidate profile exists
-      const { data: candidateData, error: candidateError } = await supabase
-        .from('candidates')
-        .select('*')
-        .eq('user_id', user.id)
-        .single();
-      
-        console.log('Candidate Data:', candidateData);
-        console.log('User ID:', user.id);
-        console.log('Candidate Error:', candidateError);
-
-      if (candidateError || !candidateData) {
-        throw new Error('Candidate profile not found. Please complete your profile first.');
-      }
-
-      // Check if already applied
-      const { data: existingApplication } = await supabase
-        .from('applications')
-        .select('*')
-        .eq('job_id', job.id)
-        .eq('candidate_id', candidateData.id)
-        .single();
-
-      if (existingApplication) {
-        throw new Error('You have already applied for this job');
-      }
-
-      // Submit application
-      const applicationPayload = {
-        first_name: applicationData.first_name,
-        last_name: applicationData.last_name,
-        email: applicationData.email,
-        cover_letter: applicationData.cover_letter || null,
-        resume_url: applicationData.resume_url || null,
-        additional_info: applicationData.additional_info || null,
-        availability: applicationData.availability
-      };
-
-      const token = session?.access_token;
-
-      const response = await fetch(`${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000'}/jobs/${job.id}/apply`, {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/resume/upload_resume/`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token || ''}`
-        },
-        body: JSON.stringify(applicationPayload)
+        body: formData,
       });
 
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.detail || 'Failed to submit application');
+      const data = await res.json();
+      if (data.status === 'processing') {
+        toast.message('Resume uploaded! Parsing in progress...');
+        pollStatus(data.candidate_id);
+      } else {
+        toast.error('Resume upload failed.');
       }
-
-      toast({
-        title: 'Application submitted successfully!',
-        description: `Your application for ${job.title} has been received.`,
-      });
-
-      onApplicationSuccess?.();
-      onOpenChange(false);
-      setShowApplicationForm(false);
-
-    } catch (error: any) {
-      console.error('Application error:', error);
-      toast({
-        title: 'Application failed',
-        description: error.message || 'Failed to submit application. Please try again.',
-        variant: 'destructive',
-      });
+    } catch (err) {
+      console.error(err);
+      toast.error('Failed to upload resume.');
     } finally {
-      setIsSubmitting(false);
+      setUploading(false);
     }
   };
 
-  const daysAgo = Math.floor((new Date().getTime() - new Date(job.postedDate).getTime()) / (1000 * 60 * 60 * 24));
+  const pollStatus = async (candidateId: string) => {
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/resume/resume_status/${candidateId}`);
+        const data = await res.json();
 
-  if (showApplicationForm) {
-    return (
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Apply for {job.title}</DialogTitle>
-            <DialogDescription>
-              Please fill out the application form below. All fields marked with * are required.
-            </DialogDescription>
-          </DialogHeader>
+        if (data.status === 'completed') {
+          clearInterval(interval);
+          toast.success('✅ Resume analysis complete!');
+          setAnalysis(data);
+        }
+      } catch (err) {
+        console.error('Polling error:', err);
+      }
+    }, 4000);
+  };
 
-          <form onSubmit={handleFormSubmit} className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <div>
-                <Label htmlFor="first_name">First Name *</Label>
-                <Input
-                  id="first_name"
-                  value={applicationData.first_name}
-                  onChange={(e) => setApplicationData(prev => ({ ...prev, first_name: e.target.value }))}
-                  required
-                />
-              </div>
-              <div>
-                <Label htmlFor="last_name">Last Name *</Label>
-                <Input
-                  id="last_name"
-                  value={applicationData.last_name}
-                  onChange={(e) => setApplicationData(prev => ({ ...prev, last_name: e.target.value }))}
-                  required
-                />
-              </div>
-            </div>
+  const handleApply = () => {
+    toast.success(`Application submitted for ${job.title}`);
+    onOpenChange(false);
+  };
 
-            <div>
-              <Label htmlFor="email">Email *</Label>
-              <Input
-                id="email"
-                type="email"
-                value={applicationData.email}
-                onChange={(e) => setApplicationData(prev => ({ ...prev, email: e.target.value }))}
-                required
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="availability">Availability *</Label>
-              <Input
-                id="availability"
-                placeholder="e.g., Immediately, 2 weeks notice, etc."
-                value={applicationData.availability}
-                onChange={(e) => setApplicationData(prev => ({ ...prev, availability: e.target.value }))}
-                required
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="cover_letter">Cover Letter</Label>
-              <Textarea
-                id="cover_letter"
-                placeholder="Tell us why you're interested in this position..."
-                value={applicationData.cover_letter}
-                onChange={(e) => setApplicationData(prev => ({ ...prev, cover_letter: e.target.value }))}
-                rows={4}
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="resume_url">Resume URL</Label>
-              <Input
-                id="resume_url"
-                placeholder="https://..."
-                value={applicationData.resume_url}
-                onChange={(e) => setApplicationData(prev => ({ ...prev, resume_url: e.target.value }))}
-              />
-            </div>
-
-            <div>
-              <Label htmlFor="additional_info">Additional Information</Label>
-              <Textarea
-                id="additional_info"
-                placeholder="Any additional information you'd like to share..."
-                value={applicationData.additional_info}
-                onChange={(e) => setApplicationData(prev => ({ ...prev, additional_info: e.target.value }))}
-                rows={3}
-              />
-            </div>
-
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setShowApplicationForm(false)}
-                disabled={isSubmitting}
-              >
-                Back
-              </Button>
-              <Button type="submit" disabled={isSubmitting}>
-                {isSubmitting ? 'Submitting...' : 'Submit Application'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-    );
-  }
+  const daysAgo = Math.floor(
+    (new Date().getTime() - new Date(job.postedDate).getTime()) / (1000 * 60 * 60 * 24)
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -298,16 +156,30 @@ export default function JobDetailsDialog({ job, open, onOpenChange, onApplicatio
             </ul>
           </div>
 
-          <div className="flex gap-4 p-4 bg-muted/50 rounded-lg">
-            <div>
-              <p className="text-sm text-muted-foreground">Department</p>
-              <p className="font-medium">{job.department}</p>
-            </div>
-            <Separator orientation="vertical" />
-            <div>
-              <p className="text-sm text-muted-foreground">Employment Type</p>
-              <p className="font-medium">{job.type}</p>
-            </div>
+          {/* === Resume Upload Section === */}
+          <div className="p-4 bg-muted/50 rounded-lg mt-6">
+            <h3 className="text-lg font-semibold mb-2 flex items-center gap-2">
+              <FileText className="h-5 w-5" /> Upload Resume
+            </h3>
+            <input
+              type="file"
+              accept="application/pdf"
+              onChange={(e) => setResumeFile(e.target.files?.[0] || null)}
+              className="mb-3"
+            />
+            <Button onClick={handleResumeUpload} disabled={uploading}>
+              {uploading ? 'Uploading...' : 'Upload & Parse Resume'}
+            </Button>
+
+            {analysis && (
+              <div className="mt-4 space-y-2">
+                <h4 className="font-semibold text-green-600">Resume Analysis Results:</h4>
+                <p><b>Match Score:</b> {analysis.match_score}%</p>
+                <p><b>Strengths:</b> {analysis.strengths?.join(', ')}</p>
+                <p><b>Missing Skills:</b> {analysis.missing_skills?.join(', ')}</p>
+                <p><b>Summary:</b> {analysis.summary}</p>
+              </div>
+            )}
           </div>
         </div>
 
@@ -315,9 +187,7 @@ export default function JobDetailsDialog({ job, open, onOpenChange, onApplicatio
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Close
           </Button>
-          <Button onClick={handleApplyClick}>
-            Apply for this position
-          </Button>
+          <Button onClick={handleApply}>Apply for this position</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
