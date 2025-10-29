@@ -149,6 +149,20 @@ def create_candidate_profile(
 
         # Prepare the data for insertion
         profile_data_dict = profile_data.dict()
+
+        # Handle payload mappings and conversions
+        if 'body' in profile_data_dict:
+            profile_data_dict['bio'] = profile_data_dict.pop('body')
+        if isinstance(profile_data_dict.get('education'), str):
+            profile_data_dict['education'] = [profile_data_dict['education']]
+        if isinstance(profile_data_dict.get('work_experience'), str):
+            profile_data_dict['work_experience'] = [profile_data_dict['work_experience']]
+        # Ensure lists for database insertion
+        if not isinstance(profile_data_dict.get('education'), list):
+            profile_data_dict['education'] = []
+        if not isinstance(profile_data_dict.get('work_experience'), list):
+            profile_data_dict['work_experience'] = []
+
         profile_data_dict['user_id'] = current_user.id
 
         # Insert the new profile data into the 'candidates' table
