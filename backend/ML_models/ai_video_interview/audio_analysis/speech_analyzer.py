@@ -1,8 +1,8 @@
 import sys
 import os
-import torch                                        # PyTorch is still needed for Silero
-import librosa                                      # Used to get total audio duration
-from .filler_detector import count_filler_words      # Your existing filler word detector
+import torch                                        
+import librosa                                      
+from .filler_detector import count_filler_words      
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../../..')))
 from ..utils import transcription_utils
 from dotenv import load_dotenv

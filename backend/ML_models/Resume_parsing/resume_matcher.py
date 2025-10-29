@@ -7,6 +7,7 @@ from sentence_transformers import SentenceTransformer, util
 from langchain_groq import ChatGroq
 from langchain.prompts import PromptTemplate
 from langchain.output_parsers import ResponseSchema, StructuredOutputParser
+from supabase import create_client
 from dotenv import load_dotenv
 import pprint
 
@@ -18,40 +19,29 @@ import pprint
 load_dotenv()
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-if not GROQ_API_KEY:
-    raise ValueError("⚠️ Please set the GROQ_API_KEY environment variable in your .env file.")
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
 
-print("🚀 Loading models...")
+if not all([GROQ_API_KEY, SUPABASE_URL, SUPABASE_KEY]):
+    raise ValueError("⚠️ Missing environment variables in .env")
+
+supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 embedder = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
 llm = ChatGroq(model="llama-3.1-8b-instant", api_key=GROQ_API_KEY)
-print("✅ Models loaded successfully!")
 
-# Cache for JD embeddings
-jd_embedding_cache: Dict[str, Any] = {}
-
-
-
-
-def extract_text_from_pdf_path(file_path: str) -> str:
-    """Extracts readable text from a PDF using PyMuPDF (layout-aware)."""
-    text_content = []
-    try:
-        with pymupdf.open(file_path) as doc:
-            for page in doc:
-                text = page.get_text("text").strip()
-                if text:
-                    text_content.append(text)
-        if not text_content:
-            print(f"⚠️ No text found in {file_path}")
-        return "\n".join(text_content).strip()
-    except Exception as e:
-        print(f"⚠️ Error extracting text from {file_path}: {e}")
-        return ""
-
+jd_embedding_cache = {}
 
 # ======================================================
 # 3️⃣ Embedding Utilities
 # ======================================================
+def extract_text_from_pdf(file_path: str) -> str:
+    text = []
+    with pymupdf.open(file_path) as doc:
+        for page in doc:
+            content = page.get_text("text").strip()
+            if content:
+                text.append(content)
+    return "\n".join(text).strip()
 
 def get_jd_embedding(jd_text: str):
     """Return cached or new embedding for the JD."""
@@ -61,24 +51,12 @@ def get_jd_embedding(jd_text: str):
     jd_embedding_cache[jd_text] = emb
     return emb
 
-
-def compute_resume_embeddings(resume_texts: List[str]):
-    """Batch embed all resume texts."""
-    return embedder.encode(resume_texts, convert_to_tensor=True)
-
-
-# ======================================================
-# 4️⃣ Structured Prompt for Reasoning
-# ======================================================
-
-def get_reasoning_prompt() -> (PromptTemplate, StructuredOutputParser):
-    """Creates a strict structured prompt for HR reasoning."""
-    response_schemas = [
-        ResponseSchema(name="candidate_name", description="Extracted name of the candidate from the resume."),
+def get_parser_and_prompt():
+    schemas = [
         ResponseSchema(name="match_score", description="Overall JD match score (0–100)."),
-        ResponseSchema(name="key_strengths", description="List of the candidate’s strongest skills that match the JD."),
-        ResponseSchema(name="missing_skills", description="List of missing or weak skills compared to JD."),
-        ResponseSchema(name="summary", description="A short 1-line professional fit summary.")
+        ResponseSchema(name="strengths", description="List of strong skills or experiences relevant to JD."),
+        ResponseSchema(name="missing_skills", description="List of missing skills compared to JD."),
+        ResponseSchema(name="summary", description="A concise summary of the candidate’s resume including skills(this should include all the skills), projects and achievements."),
     ]
 
     structured_parser = StructuredOutputParser.from_response_schemas(response_schemas)
@@ -86,8 +64,8 @@ def get_reasoning_prompt() -> (PromptTemplate, StructuredOutputParser):
 
     prompt = PromptTemplate(
         template=(
-            "You are a strict AI HR evaluator. Compare the following candidate resume with the given job description "
-            "and return ONLY a valid JSON object with the following fields:\n\n"
+            "You are an AI HR evaluator. Compare the candidate's resume with the job description "
+            "and return a JSON object strictly following this format:\n\n"
             "{format_instructions}\n\n"
             "Do NOT include explanations or any text outside the JSON.\n\n"
             "Job Description:\n{jd_text}\n\n"
@@ -98,119 +76,98 @@ def get_reasoning_prompt() -> (PromptTemplate, StructuredOutputParser):
     )
     return prompt, structured_parser
 
-
 # ======================================================
-# 5️⃣ Core Matching Logic
+# 1️⃣ Store Parsed Resume
 # ======================================================
+def store_parsed_resume(candidate_id: str, candidate_name: str, resume_path: str):
+    resume_text = extract_text_from_pdf(resume_path)
+    if not resume_text:
+        raise ValueError("❌ Could not extract text from resume")
 
-def match_resumes_to_jd(
-    resume_texts: List[str],
-    job_description: str,
-    top_n: int = 3
-) -> Dict[str, Any]:
-    """
-    Core logic to match resumes to a JD using semantic embeddings and Groq reasoning.
-    Returns ranked structured results.
-    """
-    start = time.time()
+    resume_embeddings = embedder.encode(resume_text).tolist()
 
-    # Get or compute JD embedding
-    jd_emb = get_jd_embedding(job_description)
+    parser, prompt = get_parser_and_prompt()
+    summary_prompt = f"Summarize the following resume in a paragraph: {resume_text[:2000]}"
+    summary_response = llm.invoke(summary_prompt)
+    resume_summary = summary_response.content.strip()
 
-    # Compute resume embeddings
-    resume_embs = compute_resume_embeddings(resume_texts)
-
-    # Compute cosine similarity
-    similarities = util.cos_sim(resume_embs, jd_emb).cpu().tolist()
-
-    # Sort by similarity score
-    scored_candidates = sorted(
-        zip(resume_texts, similarities),
-        key=lambda x: x[1],
-        reverse=True
-    )
-
-    # Prepare prompt and parser
-    reasoning_prompt, structured_parser = get_reasoning_prompt()
-
-    # Rank top resumes
-    top_candidates = []
-    for idx, (resume_text, score) in enumerate(scored_candidates[:top_n]):
-        prompt = reasoning_prompt.format(
-            jd_text=job_description[:1000],
-            resume_text=resume_text[:1500]
-        )
-
-        response = llm.invoke(prompt)
-        raw_text = response.content.strip()
-
-        # 🧹 Clean: if multiple JSON blocks exist, keep only the first one
-        if raw_text.count("{") > 1:
-            raw_text = "{" + raw_text.split("{", 1)[1]
-            raw_text = raw_text.split("}", 1)[0] + "}"
-
-        # 🧠 Parse safely
-        try:
-            parsed = json.loads(raw_text)
-        except json.JSONDecodeError:
-            try:
-                parsed = structured_parser.parse(raw_text)
-            except Exception as e:
-                print(f"⚠️ Failed to parse Groq response: {e}")
-                parsed = {
-                    "candidate_name": "Unknown",
-                    "match_score": 0,
-                    "key_strengths": [],
-                    "missing_skills": [],
-                    "summary": "Parsing error or invalid JSON format"
-                }
-
-        parsed["rank"] = idx + 1
-        top_candidates.append(parsed)
-
-    latency = round(time.time() - start, 2)
-
-    return {
-        "status": "success",
-        "latency_seconds": latency,
-        "job_description_cached": job_description in jd_embedding_cache,
-        "top_candidates": top_candidates,
+    payload = {
+        "candidate_id": candidate_id,
+        "candidate_name": candidate_name,
+        "resume_summary": resume_summary,
+        "resume_embeddings": resume_embeddings,
+        "updated_at": "now()",
     }
 
+    # Upsert into parsed_resumes
+    supabase.table("parsed_resumes").upsert(payload, on_conflict=["candidate_id"]).execute()
+    print(f"[{candidate_id}] ✅ Resume summary & embeddings stored successfully.")
+
+    return {"status": "completed"}
 
 # ======================================================
-# 6️⃣ Wrapper Function (External Use)
+# 2️⃣ Evaluate Resume for Job
 # ======================================================
+def evaluate_resume_for_job(candidate_id: str, candidate_name: str, job_title: str):
+    """Evaluate a candidate's resume against a specific job title using embeddings + LLM reasoning."""
 
-def process_resume_and_jd(resume_file_paths: List[str], job_description: str, top_n: int = 3):
-    """Reads resumes, processes embeddings, and runs Groq."""
-    resume_texts = [extract_text_from_pdf_path(path) for path in resume_file_paths if os.path.exists(path)]
-    if not resume_texts:
-        raise ValueError("❌ No valid resumes found or text extraction failed.")
-    return match_resumes_to_jd(resume_texts, job_description, top_n=top_n)
+    # --- 1️⃣ Fetch candidate resume embeddings + summary ---
+    res = supabase.table("parsed_resumes").select("resume_summary, resume_embeddings").eq("candidate_id", candidate_id).execute()
+    if not res.data:
+        raise ValueError("Resume not found for candidate.")
 
+    resume_summary = res.data[0]["resume_summary"]
+    resume_embeddings = res.data[0]["resume_embeddings"]
 
-# ======================================================
-# 7️⃣ Demo / Standalone Test
-# ======================================================
+    # --- 2️⃣ Fetch job description + requirements ---
+    job_data = supabase.table("job_postings").select("description, requirements").eq("title", job_title).limit(1).execute()
+    if not job_data.data:
+        raise ValueError(f"No job posting found for title: {job_title}")
 
-if __name__ == "__main__":
-    test_jd = """
-    We are hiring an AI/ML Engineer with experience in building deep learning models using PyTorch.
-    The candidate should have strong knowledge of data preprocessing, CNNs, transformers, and model optimization.
-    Experience with MLOps, cloud deployment, and vector databases is preferred.
-    """
+    job_info = job_data.data[0]
+    jd_text = f"{job_info.get('description', '')}\n\nRequirements:\n{job_info.get('requirements', '')}"
 
-    resume_file_paths = ["C:/Users/PRATHAM/OneDrive/Desktop/HRMS--Hackathon/backend/ML_models/Resume_parsing/Resume_1 (11).pdf",
-                         "C:/Users/PRATHAM/OneDrive/Desktop/HRMS--Hackathon/backend/ML_models/Resume_parsing/Mishika Goyal.pdf"]
+    # --- 3️⃣ Compute JD embedding + cosine similarity ---
+    jd_emb = get_jd_embedding(jd_text)
+    sim_score = max(0.0, min(100.0, float(util.cos_sim(jd_emb, resume_embeddings)[0][0]) * 100))
 
-    print("🔍 Running test for AI/ML Engineer JD...")
-    result = process_resume_and_jd(resume_file_paths, test_jd)
+    # --- 4️⃣ LLM reasoning with numerical context ---
+    parser, prompt = get_parser_and_prompt()
+    query = prompt.format(
+        jd_text=jd_text[:1200],
+        resume_text=f"{resume_summary}\n\n[Embedding Similarity Score: {round(sim_score, 2)}%]"
+    )
 
-    print("\n" + "=" * 20 + " FINAL RESULT " + "=" * 20)
-    pprint.pprint(result, width=120)
+    try:
+        response = llm.invoke(query)
+        raw_text = response.content.strip()
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
+        print(f"[{candidate_id}] ⚠️ LLM output parsing failed — fallback to numeric similarity.")
+        data = {"match_score": round(sim_score, 2), "strengths": [], "missing_skills": []}
+    except Exception as e:
+        print(f"[{candidate_id}] ❌ LLM evaluation error: {e}")
+        data = {"match_score": round(sim_score, 2), "strengths": [], "missing_skills": []}
 
-    # Optional: Save results
-    with open("results.json", "w", encoding="utf-8") as f:
-        json.dump(result, f, indent=4, ensure_ascii=False)
-    print("\n✅ Clean results saved to results.json")
+    # --- 5️⃣ Finalize match score ---
+    if not data.get("match_score"):
+        data["match_score"] = round(sim_score, 2)
+
+    # --- 6️⃣ Store results in Supabase ---
+    payload = {
+        "candidate_id": candidate_id,
+        "candidate_name": candidate_name,
+        "job_title": job_title,
+        "match_score": data.get("match_score", 0),
+        "strengths": data.get("strengths", []),
+        "missing_skills": data.get("missing_skills", []),
+        "updated_at": "now()",
+    }
+
+    try:
+        supabase.table("job_applications_matches").insert(payload).execute()
+        print(f"[{candidate_id}] 🎯 Evaluation stored successfully for {job_title}")
+    except Exception as e:
+        print(f"[{candidate_id}] ❌ Failed to save evaluation in Supabase: {e}")
+
+    return data
