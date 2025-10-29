@@ -16,7 +16,18 @@ export interface Job {
 
 export interface Application {
   id: string;
-  jobId: string;
+  job_id: string;
+  candidate_id: string;
+  title: string | null;
+  ai_score: number | null;
+  match_reason: string | null;
+  screening_status: string;
+  applied_at: string;
+  updated_at: string;
+  cover_letter: string | null;
+  resume_url: string | null;
+  additional_info: string | null;
+  availabilty: string | null;
   job: Job;
   status: ApplicationStatus;
   appliedDate: string;

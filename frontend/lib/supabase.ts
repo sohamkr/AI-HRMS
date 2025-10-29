@@ -111,3 +111,31 @@ export type JobApplicationResponse = {
   resume_url: string | null;
   additional_info: string | null;
 };
+
+export type Candidate = {
+  id: string;
+  user_id: string | null;
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  phone_number: string | null;
+  address: string | null;
+  resume_url: string | null;
+  display_name: string | null;
+  bio: string | null;
+  profile_picture_url: string | null;
+  cover_photo_url: string | null;
+  education: string[] | null;
+  availability: string | null;
+  work_experience: string[] | null;
+  certifications: string[] | null;
+  languages_known: string[] | null;
+  location: string | null;
+  website: string | null;
+  linkedin: string | null;
+  github: string | null;
+  email_job_alerts: boolean | null;
+  email_application_updates: boolean | null;
+  email_offer_updates: boolean | null;
+  email_newsletter: boolean | null;
+};
