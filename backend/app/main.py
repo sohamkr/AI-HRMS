@@ -63,7 +63,7 @@ app.include_router(public.router)
 app.include_router(jobs.router)
 app.include_router(candidate.router)
 app.include_router(ai_interview.router)  
-app.include_router(resume_parsing.router, prefix="/resume", tags=["Resume Parsing"])
+app.include_router(resume_parsing.router)
 
 
 # ---------------------------------------------------

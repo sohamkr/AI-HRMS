@@ -5,8 +5,6 @@ pydantic
 
 # Task Queue (Celery & Redis)
 celery
-redis
-
 # Data Science / ML
 pandas
 numpy<2
@@ -41,5 +39,4 @@ requests
 python-dotenv
 psycopg2-binary
 requests
-sqlalchemy
 pymupdf
