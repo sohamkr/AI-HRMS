@@ -250,28 +250,28 @@ export default function JobDetailsDialog({ job, open, onOpenChange, onApplicatio
             <div>
               <DialogTitle className="text-2xl mb-2">{job.title}</DialogTitle>
               <DialogDescription className="flex flex-col gap-2">
-                <div className="flex items-center gap-2">
+                <span className="flex items-center gap-2">
                   <Building className="h-4 w-4" />
                   <span>{job.company}</span>
-                </div>
-                <div className="flex flex-wrap gap-3 text-sm">
-                  <div className="flex items-center gap-1">
+                </span>
+                <span className="flex flex-wrap gap-3 text-sm">
+                  <span className="flex items-center gap-1">
                     <MapPin className="h-4 w-4" />
                     <span>{job.location}</span>
-                  </div>
-                  <div className="flex items-center gap-1">
+                  </span>
+                  <span className="flex items-center gap-1">
                     <Briefcase className="h-4 w-4" />
                     <span>{job.experience}</span>
-                  </div>
-                  <div className="flex items-center gap-1">
+                  </span>
+                  <span className="flex items-center gap-1">
                     <DollarSign className="h-4 w-4" />
                     <span>{job.salary}</span>
-                  </div>
-                  <div className="flex items-center gap-1">
+                  </span>
+                  <span className="flex items-center gap-1">
                     <Calendar className="h-4 w-4" />
                     <span>Posted {daysAgo === 0 ? 'today' : `${daysAgo} days ago`}</span>
-                  </div>
-                </div>
+                  </span>
+                </span>
               </DialogDescription>
             </div>
             <Badge variant="secondary">{job.type}</Badge>
