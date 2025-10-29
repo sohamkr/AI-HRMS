@@ -106,20 +106,11 @@ def apply_for_job(
         if existing_application.data:
             raise HTTPException(status_code=400, detail="You have already applied for this job")
 
-        # Extract candidate details from application
-        first_name = application.first_name
-        last_name = application.last_name
-        email = application.email
-        availability = application.availability
-
         # Create application
         application_data = {
             'job_id': job_id,
             'candidate_id': candidate_id,
-            'first_name': first_name,
-            'last_name': last_name,
-            'email': email,
-            'availability': availability,
+            'availability': application.availability,
             'cover_letter': application.cover_letter,
             'resume_url': application.resume_url,
             'additional_info': application.additional_info,
