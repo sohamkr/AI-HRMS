@@ -1,90 +1,96 @@
 "use client";
-import { useState, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Separator } from '@/components/ui/separator';
-import { User, Mail, Phone, MapPin, Briefcase, GraduationCap, FileText, Edit } from 'lucide-react';
-import { supabase, Candidate } from '@/lib/supabase';
-import { toast } from 'sonner';
+
+import { useRef } from "react";
+import { toast } from "sonner";
+import { useAuth } from "@/components/AuthProvider";
+
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Separator } from "@/components/ui/separator";
+import {
+  User,
+  Mail,
+  Phone,
+  MapPin,
+  Briefcase,
+  GraduationCap,
+  FileText,
+  Edit,
+} from "lucide-react";
+
+import { mockProfile } from "@/data/mockData";
 
 export default function Profile() {
-  const router = useRouter();
-  const [candidate, setCandidate] = useState<Candidate | null>(null);
-  const [userEmail, setUserEmail] = useState<string>('');
-  const [loading, setLoading] = useState(true);
-  const [hasProfile, setHasProfile] = useState<boolean>(true);
+  const { user } = useAuth();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    const fetchCandidateProfile = async () => {
-      try {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) {
-          toast.error('User not authenticated');
-          return;
-        }
-
-        setUserEmail(user.email || '');
-
-        const { data, error } = await supabase
-          .from('candidates')
-          .select('*')
-          .eq('user_id', user.id)
-          .single();
-
-        if (error) {
-          if (error.code === 'PGRST116') {
-            // No profile found
-            setHasProfile(false);
-          } else {
-            console.error('Error fetching candidate profile:', error);
-            toast.error('Failed to load profile');
-          }
-        } else {
-          setCandidate(data);
-          setHasProfile(true);
-        }
-      } catch (error) {
-        console.error('Error:', error);
-        toast.error('An error occurred');
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchCandidateProfile();
-  }, []);
-
+  // ==========================
+  // 1️⃣ Edit Profile (placeholder)
+  // ==========================
   const handleEdit = () => {
-    toast.info('Edit profile functionality coming soon!');
+    toast.info("Edit profile functionality coming soon!");
   };
 
-  if (loading) {
-    return <div>Loading...</div>;
-  }
+  // ==========================
+  // 2️⃣ Upload Resume — trigger file input
+  // ==========================
+  const handleUploadClick = () => {
+    fileInputRef.current?.click();
+  };
 
-  if (!hasProfile) {
-    return (
-      <div className="space-y-6">
-        <div className="text-center">
-          <h1 className="text-3xl font-bold mb-2">No Profile Found</h1>
-          <p className="text-muted-foreground mb-6">You haven&apos;t created a candidate profile yet.</p>
-          <Button onClick={() => router.push('/candidate/create-profile')}>
-            Create Profile
-          </Button>
-        </div>
-      </div>
+  // ==========================
+  // 3️⃣ Handle File Upload
+  // ==========================
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    toast("📄 Uploading resume...");
+
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("candidate_id", user?.id || "");
+    formData.append(
+      "candidate_name",
+      user?.user_metadata?.full_name || user?.email || "Unknown Candidate"
     );
-  }
 
+    try {
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL}/resume/upload_resume/`,
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      const data = await res.json();
+      if (res.ok && data.status === "processing") {
+        toast.success("✅ Resume uploaded! Parsing will begin shortly.");
+      } else {
+        toast.error(data?.message || "Resume upload failed.");
+      }
+    } catch (err) {
+      console.error(err);
+      toast.error("Error uploading resume. Please try again.");
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  // ==========================
+  // JSX UI
+  // ==========================
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-3xl font-bold mb-2">My Profile</h1>
-          <p className="text-muted-foreground">Manage your personal information</p>
+          <p className="text-muted-foreground">
+            Manage your personal information
+          </p>
         </div>
         <Button onClick={handleEdit}>
           <Edit className="h-4 w-4 mr-2" />
@@ -92,7 +98,7 @@ export default function Profile() {
         </Button>
       </div>
 
-      {/* Profile Card */}
+      {/* Profile Info */}
       <Card>
         <CardHeader>
           <div className="flex items-center gap-4">
@@ -100,15 +106,19 @@ export default function Profile() {
               <User className="h-10 w-10 text-primary" />
             </div>
             <div>
-              <CardTitle className="text-2xl">{candidate.display_name || `${candidate.first_name} ${candidate.last_name}`}</CardTitle>
-              <p className="text-muted-foreground">{userEmail}</p>
+              <CardTitle className="text-2xl">
+                {user?.user_metadata?.full_name || mockProfile.name}
+              </CardTitle>
+              <p className="text-muted-foreground">
+                {user?.email || mockProfile.email}
+              </p>
             </div>
           </div>
         </CardHeader>
       </Card>
 
       <div className="grid gap-6 md:grid-cols-2">
-        {/* Contact Information */}
+        {/* Contact Info */}
         <Card>
           <CardHeader>
             <CardTitle>Contact Information</CardTitle>
@@ -118,7 +128,9 @@ export default function Profile() {
               <Mail className="h-5 w-5 text-muted-foreground" />
               <div>
                 <p className="text-sm text-muted-foreground">Email</p>
-                <p className="font-medium">{userEmail}</p>
+                <p className="font-medium">
+                  {user?.email || mockProfile.email}
+                </p>
               </div>
             </div>
             <Separator />
@@ -126,7 +138,7 @@ export default function Profile() {
               <Phone className="h-5 w-5 text-muted-foreground" />
               <div>
                 <p className="text-sm text-muted-foreground">Phone</p>
-                <p className="font-medium">{candidate.phone_number}</p>
+                <p className="font-medium">{mockProfile.phone}</p>
               </div>
             </div>
             <Separator />
@@ -134,13 +146,13 @@ export default function Profile() {
               <MapPin className="h-5 w-5 text-muted-foreground" />
               <div>
                 <p className="text-sm text-muted-foreground">Location</p>
-                <p className="font-medium">{candidate.location}</p>
+                <p className="font-medium">{mockProfile.location}</p>
               </div>
             </div>
           </CardContent>
         </Card>
 
-        {/* Professional Information */}
+        {/* Professional Info */}
         <Card>
           <CardHeader>
             <CardTitle>Professional Information</CardTitle>
@@ -150,7 +162,7 @@ export default function Profile() {
               <Briefcase className="h-5 w-5 text-muted-foreground" />
               <div>
                 <p className="text-sm text-muted-foreground">Experience</p>
-                <p className="font-medium">{candidate.work_experience?.join(', ') || 'Not specified'}</p>
+                <p className="font-medium">{mockProfile.experience}</p>
               </div>
             </div>
             <Separator />
@@ -158,7 +170,7 @@ export default function Profile() {
               <GraduationCap className="h-5 w-5 text-muted-foreground" />
               <div>
                 <p className="text-sm text-muted-foreground">Education</p>
-                <p className="font-medium">{candidate.education?.join(', ') || 'Not specified'}</p>
+                <p className="font-medium">{mockProfile.education}</p>
               </div>
             </div>
             <Separator />
@@ -167,7 +179,7 @@ export default function Profile() {
               <div>
                 <p className="text-sm text-muted-foreground">Resume</p>
                 <p className="font-medium text-primary hover:underline cursor-pointer">
-                  {candidate.resume_url || 'No resume uploaded'}
+                  {mockProfile.resume || "Upload your resume below"}
                 </p>
               </div>
             </div>
@@ -182,11 +194,11 @@ export default function Profile() {
         </CardHeader>
         <CardContent>
           <div className="flex flex-wrap gap-2">
-            {candidate.languages_known?.map((skill) => (
+            {mockProfile.skills.map((skill) => (
               <Badge key={skill} variant="secondary" className="text-sm py-1 px-3">
                 {skill}
               </Badge>
-            )) || <p className="text-muted-foreground">No skills listed</p>}
+            ))}
           </div>
         </CardContent>
       </Card>
@@ -197,15 +209,39 @@ export default function Profile() {
           <CardTitle>Account Settings</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          <Button variant="outline" className="w-full justify-start" onClick={handleEdit}>
+          <Button
+            variant="outline"
+            className="w-full justify-start"
+            onClick={handleEdit}
+          >
             <User className="h-4 w-4 mr-2" />
             Update Personal Information
           </Button>
-          <Button variant="outline" className="w-full justify-start" onClick={handleEdit}>
+
+          {/* ✅ Upload Resume Button */}
+          <Button
+            variant="outline"
+            className="w-full justify-start"
+            onClick={handleUploadClick}
+          >
             <FileText className="h-4 w-4 mr-2" />
             Upload New Resume
           </Button>
-          <Button variant="outline" className="w-full justify-start" onClick={handleEdit}>
+
+          {/* Hidden File Input */}
+          <input
+            type="file"
+            accept="application/pdf"
+            ref={fileInputRef}
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          <Button
+            variant="outline"
+            className="w-full justify-start"
+            onClick={handleEdit}
+          >
             <Mail className="h-4 w-4 mr-2" />
             Change Password
           </Button>

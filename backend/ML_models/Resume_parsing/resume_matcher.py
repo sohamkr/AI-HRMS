@@ -1,23 +1,17 @@
 import os
 import json
-import time
-from typing import List, Dict, Any
-import pymupdf  
+import pymupdf
 from sentence_transformers import SentenceTransformer, util
 from langchain_groq import ChatGroq
 from langchain.prompts import PromptTemplate
 from langchain.output_parsers import ResponseSchema, StructuredOutputParser
 from supabase import create_client
 from dotenv import load_dotenv
-import pprint
-
 
 # ======================================================
-# 1️⃣ Load Environment & Initialize Models
+# Load Env & Models
 # ======================================================
-
 load_dotenv()
-
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
@@ -32,9 +26,10 @@ llm = ChatGroq(model="llama-3.1-8b-instant", api_key=GROQ_API_KEY)
 jd_embedding_cache = {}
 
 # ======================================================
-# 3️⃣ Embedding Utilities
+# Utilities
 # ======================================================
 def extract_text_from_pdf(file_path: str) -> str:
+    """Extracts plain text from a PDF file using PyMuPDF."""
     text = []
     with pymupdf.open(file_path) as doc:
         for page in doc:
@@ -43,53 +38,64 @@ def extract_text_from_pdf(file_path: str) -> str:
                 text.append(content)
     return "\n".join(text).strip()
 
+
 def get_jd_embedding(jd_text: str):
-    """Return cached or new embedding for the JD."""
+    """Caches and returns embeddings for job descriptions."""
     if jd_text in jd_embedding_cache:
         return jd_embedding_cache[jd_text]
     emb = embedder.encode(jd_text, convert_to_tensor=True)
     jd_embedding_cache[jd_text] = emb
     return emb
 
+
 def get_parser_and_prompt():
+    """Builds a safe structured LLM output parser and prompt."""
     schemas = [
         ResponseSchema(name="match_score", description="Overall JD match score (0–100)."),
-        ResponseSchema(name="strengths", description="List of strong skills or experiences relevant to JD."),
-        ResponseSchema(name="missing_skills", description="List of missing skills compared to JD."),
-        ResponseSchema(name="summary", description="A concise summary of the candidate’s resume including skills(this should include all the skills), projects and achievements."),
+        ResponseSchema(name="strengths", description="List of skills or experiences explicitly mentioned in the resume that match the job."),
+        ResponseSchema(name="missing_skills", description="List of required skills not found in the resume."),
+        ResponseSchema(name="summary", description="A concise factual summary of the candidate’s resume content. Do not infer or assume information."),
     ]
-
-    structured_parser = StructuredOutputParser.from_response_schemas(response_schemas)
-    format_instructions = structured_parser.get_format_instructions()
+    parser = StructuredOutputParser.from_response_schemas(schemas)
+    fmt = parser.get_format_instructions()
 
     prompt = PromptTemplate(
         template=(
-            "You are an AI HR evaluator. Compare the candidate's resume with the job description "
-            "and return a JSON object strictly following this format:\n\n"
+            "You are an AI HR evaluator. Compare the following candidate resume with the job description. "
+            "Return ONLY valid JSON — no markdown, no commentary, no explanations. "
+            "Do not assume or infer anything not explicitly present in the resume.\n\n"
             "{format_instructions}\n\n"
-            "Do NOT include explanations or any text outside the JSON.\n\n"
-            "Job Description:\n{jd_text}\n\n"
-            "Candidate Resume:\n{resume_text}"
+            "=== Job Description ===\n{jd_text}\n\n"
+            "=== Resume Text ===\n{resume_text}\n"
         ),
         input_variables=["jd_text", "resume_text"],
-        partial_variables={"format_instructions": format_instructions},
+        partial_variables={"format_instructions": fmt},
     )
-    return prompt, structured_parser
+    return parser, prompt
+
 
 # ======================================================
 # 1️⃣ Store Parsed Resume
 # ======================================================
 def store_parsed_resume(candidate_id: str, candidate_name: str, resume_path: str):
+    """Parses, embeds, and stores candidate's resume in Supabase."""
+    print(f"[{candidate_id}] ⚙️ Starting resume parsing...")
+
     resume_text = extract_text_from_pdf(resume_path)
     if not resume_text:
         raise ValueError("❌ Could not extract text from resume")
 
+    # Generate embeddings
     resume_embeddings = embedder.encode(resume_text).tolist()
 
-    parser, prompt = get_parser_and_prompt()
-    summary_prompt = f"Summarize the following resume in a paragraph: {resume_text[:2000]}"
-    summary_response = llm.invoke(summary_prompt)
-    resume_summary = summary_response.content.strip()
+    # Generate summary using LLM (safe fallback)
+    summary_prompt = f"Summarize the following resume factually in 4-5 lines. Do not infer: {resume_text[:2000]}"
+    try:
+        summary_response = llm.invoke(summary_prompt)
+        resume_summary = summary_response.content.strip()
+    except Exception as e:
+        print(f"[{candidate_id}] ⚠️ LLM summary generation failed: {e}")
+        resume_summary = resume_text[:500]  # fallback short snippet
 
     payload = {
         "candidate_id": candidate_id,
@@ -99,61 +105,80 @@ def store_parsed_resume(candidate_id: str, candidate_name: str, resume_path: str
         "updated_at": "now()",
     }
 
-    # Upsert into parsed_resumes
-    supabase.table("parsed_resumes").upsert(payload, on_conflict=["candidate_id"]).execute()
-    print(f"[{candidate_id}] ✅ Resume summary & embeddings stored successfully.")
+    # Manual upsert
+    try:
+        existing = supabase.table("parsed_resumes").select("candidate_id").eq("candidate_id", candidate_id).execute()
+        if existing.data:
+            supabase.table("parsed_resumes").update(payload).eq("candidate_id", candidate_id).execute()
+            print(f"[{candidate_id}] 🔄 Updated existing parsed resume.")
+        else:
+            supabase.table("parsed_resumes").insert(payload).execute()
+            print(f"[{candidate_id}] 🆕 Inserted new parsed resume.")
+    except Exception as e:
+        print(f"[{candidate_id}] ❌ Failed to store parsed resume: {e}")
+        raise e
 
     return {"status": "completed"}
+
 
 # ======================================================
 # 2️⃣ Evaluate Resume for Job
 # ======================================================
 def evaluate_resume_for_job(candidate_id: str, candidate_name: str, job_title: str):
-    """Evaluate a candidate's resume against a specific job title using embeddings + LLM reasoning."""
+    """Compares candidate’s stored resume against a job posting from Supabase."""
+    print(f"[{candidate_id}] 🚀 Starting evaluation for job: {job_title}")
 
-    # --- 1️⃣ Fetch candidate resume embeddings + summary ---
+    # --- Fetch stored resume data ---
     res = supabase.table("parsed_resumes").select("resume_summary, resume_embeddings").eq("candidate_id", candidate_id).execute()
     if not res.data:
-        raise ValueError("Resume not found for candidate.")
-
+        raise ValueError("❌ Resume not found for candidate.")
     resume_summary = res.data[0]["resume_summary"]
     resume_embeddings = res.data[0]["resume_embeddings"]
 
-    # --- 2️⃣ Fetch job description + requirements ---
+    # --- Fetch job posting ---
     job_data = supabase.table("job_postings").select("description, requirements").eq("title", job_title).limit(1).execute()
     if not job_data.data:
-        raise ValueError(f"No job posting found for title: {job_title}")
+        raise ValueError(f"❌ No job posting found for title: {job_title}")
 
     job_info = job_data.data[0]
     jd_text = f"{job_info.get('description', '')}\n\nRequirements:\n{job_info.get('requirements', '')}"
 
-    # --- 3️⃣ Compute JD embedding + cosine similarity ---
+    # --- Compute similarity ---
     jd_emb = get_jd_embedding(jd_text)
-    sim_score = max(0.0, min(100.0, float(util.cos_sim(jd_emb, resume_embeddings)[0][0]) * 100))
+    try:
+        sim_score = float(util.cos_sim(jd_emb, resume_embeddings)[0][0]) * 100
+    except Exception as e:
+        print(f"[{candidate_id}] ⚠️ Similarity computation failed: {e}")
+        sim_score = 0.0
 
-    # --- 4️⃣ LLM reasoning with numerical context ---
+    # --- LLM evaluation ---
     parser, prompt = get_parser_and_prompt()
-    query = prompt.format(
-        jd_text=jd_text[:1200],
-        resume_text=f"{resume_summary}\n\n[Embedding Similarity Score: {round(sim_score, 2)}%]"
-    )
+    query = prompt.format(jd_text=jd_text[:1000], resume_text=resume_summary[:1500])
 
     try:
         response = llm.invoke(query)
         raw_text = response.content.strip()
-        data = json.loads(raw_text)
-    except json.JSONDecodeError:
-        print(f"[{candidate_id}] ⚠️ LLM output parsing failed — fallback to numeric similarity.")
-        data = {"match_score": round(sim_score, 2), "strengths": [], "missing_skills": []}
+        print(f"[{candidate_id}] 🤖 LLM Raw Response: {raw_text[:300]}...")
+
+        # Clean Markdown or invalid JSON wrappers
+        cleaned = raw_text.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.strip("`").replace("json", "").strip()
+
+        data = json.loads(cleaned)
     except Exception as e:
-        print(f"[{candidate_id}] ❌ LLM evaluation error: {e}")
+        print(f"[{candidate_id}] ⚠️ JSON parse/LLM error ({e}), falling back to similarity only.")
         data = {"match_score": round(sim_score, 2), "strengths": [], "missing_skills": []}
 
-    # --- 5️⃣ Finalize match score ---
+    # --- Post-process ---
     if not data.get("match_score"):
         data["match_score"] = round(sim_score, 2)
+    if not data.get("strengths"):
+        data["strengths"] = ["No clear strengths identified"]
+    if not data.get("missing_skills"):
+        data["missing_skills"] = ["No major missing skills detected"]
 
-    # --- 6️⃣ Store results in Supabase ---
+    # --- Store evaluation ---
     payload = {
         "candidate_id": candidate_id,
         "candidate_name": candidate_name,
@@ -166,8 +191,24 @@ def evaluate_resume_for_job(candidate_id: str, candidate_name: str, job_title: s
 
     try:
         supabase.table("job_applications_matches").insert(payload).execute()
-        print(f"[{candidate_id}] 🎯 Evaluation stored successfully for {job_title}")
+        print(f"[{candidate_id}] 🎯 Evaluation stored for job: {job_title}")
     except Exception as e:
-        print(f"[{candidate_id}] ❌ Failed to save evaluation in Supabase: {e}")
+        print(f"[{candidate_id}] ❌ Failed to insert evaluation: {e}")
 
     return data
+
+
+# ======================================================
+# Example Usage
+# ======================================================
+if __name__ == "__main__":
+    CANDIDATE_ID = "12345"
+    CANDIDATE_NAME = "Test Candidate"
+    JOB_TITLE = "AI Engineer"
+    TEST_RESUME = "C:/path/to/resume.pdf"
+
+    print("⚙️ Storing parsed resume...")
+    store_parsed_resume(CANDIDATE_ID, CANDIDATE_NAME, TEST_RESUME)
+
+    print("\n🎯 Evaluating for job...")
+    evaluate_resume_for_job(CANDIDATE_ID, CANDIDATE_NAME, JOB_TITLE)

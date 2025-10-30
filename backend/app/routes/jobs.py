@@ -5,132 +5,163 @@ from app.schemas.hr import JobResponse
 from app.schemas.application import JobApplicationCreate, JobApplicationResponse
 from app.decorators import cached_endpoint
 from typing import List
+from ML_models.resume_parsing.pipeline import run_resume_evaluation
+from pydantic import BaseModel
 
 security = HTTPBearer()
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
-# Get all Jobs
+# ======================================================
+# Get All Jobs
+# ======================================================
 @router.get("/", response_model=List[JobResponse])
 # @cached_endpoint("open_jobs", ttl=300)
 def get_open_jobs(page: int = 1, limit: int = 10):
     try:
-        # Fetch from database with company name using left join
         offset = (page - 1) * limit
-        response = supabase.table('job_postings').select('*, companies!left(name)').eq('status', 'open').range(offset, offset + limit - 1).execute()
+        response = (
+            supabase.table("job_postings")
+            .select("*, companies!left(name)")
+            .eq("status", "open")
+            .range(offset, offset + limit - 1)
+            .execute()
+        )
         jobs = response.data
-        # Process the joined data to extract company_name and fetch department name separately
+
         for job in jobs:
-            job['company_name'] = job.get('companies', {}).get('name')
-            if 'companies' in job:
-                del job['companies']
+            job["company_name"] = job.get("companies", {}).get("name")
+            if "companies" in job:
+                del job["companies"]
+
             # Fetch department name separately
-            if job.get('department_id'):
-                dept_response = supabase.table('departments').select('name').eq('id', job['department_id']).execute()
+            if job.get("department_id"):
+                dept_response = (
+                    supabase.table("departments")
+                    .select("name")
+                    .eq("id", job["department_id"])
+                    .execute()
+                )
                 if dept_response.data:
-                    job['department_name'] = dept_response.data[0]['name'].strip()  # Remove trailing newline
+                    job["department_name"] = dept_response.data[0]["name"].strip()
                 else:
-                    job['department_name'] = 'Unknown Department'
+                    job["department_name"] = "Unknown Department"
             else:
-                job['department_name'] = 'Unknown Department'
+                job["department_name"] = "Unknown Department"
+
         return [JobResponse(**job) for job in jobs]
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-# Get Job By JobId
+# ======================================================
+# Get Job Details
+# ======================================================
 @router.get("/{job_id}")
 @cached_endpoint("job_details", ttl=300)
 def get_job_details(job_id: str):
     try:
-        # Fetch from database with company name using left join
-        response = supabase.table("job_postings").select("*, companies!left(name)").eq("id", job_id).execute()
+        response = (
+            supabase.table("job_postings")
+            .select("*, companies!left(name)")
+            .eq("id", job_id)
+            .execute()
+        )
         if not response.data:
             raise HTTPException(status_code=404, detail="Job not found")
+
         job = response.data[0]
-        # Process the joined data to extract company_name and fetch department name separately
-        job['company_name'] = job.get('companies', {}).get('name')
-        if 'companies' in job:
-            del job['companies']
-        # Fetch department name separately
-        if job.get('department_id'):
-            dept_response = supabase.table('departments').select('name').eq('id', job['department_id']).execute()
+        job["company_name"] = job.get("companies", {}).get("name")
+        if "companies" in job:
+            del job["companies"]
+
+        # Fetch department name
+        if job.get("department_id"):
+            dept_response = (
+                supabase.table("departments")
+                .select("name")
+                .eq("id", job["department_id"])
+                .execute()
+            )
             if dept_response.data:
-                job['department_name'] = dept_response.data[0]['name'].strip()  # Remove trailing newline
+                job["department_name"] = dept_response.data[0]["name"].strip()
             else:
-                job['department_name'] = 'Unknown Department'
+                job["department_name"] = "Unknown Department"
         else:
-            job['department_name'] = 'Unknown Department'
-        return job  # Assuming single record
+            job["department_name"] = "Unknown Department"
+
+        return job
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# ======================================================
+# Get Current Candidate
+# ======================================================
 def get_current_candidate(token: str = Depends(security)):
     try:
         response = supabase.auth.get_user(token.credentials)
         user = response.user
         if not user:
             raise HTTPException(status_code=401, detail="Invalid token")
-        role = user.user_metadata.get('role', 'employee')
-        if role != 'candidate':
-            raise HTTPException(status_code=403, detail="Access denied. Candidate role required.")
+        role = user.user_metadata.get("role", "employee")
+        if role != "candidate":
+            raise HTTPException(
+                status_code=403, detail="Access denied. Candidate role required."
+            )
         return user
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=401, detail="Invalid token")
 
 
-# Apply for a Job
-@router.post("/{job_id}/apply", response_model=JobApplicationResponse)
+# ======================================================
+# Apply for Job (Modified)
+# ======================================================
+class ApplyRequest(BaseModel):
+    candidate_id: str
+    candidate_name: str
+    job_title: str
+
+
+@router.post("/{job_id}/apply")
 def apply_for_job(
     job_id: str,
-    application: JobApplicationCreate,
-    current_user = Depends(get_current_candidate)
+    body: ApplyRequest,
+    current_user=Depends(get_current_candidate),
 ):
+    """
+    Candidate applies for a job — directly triggers Celery resume evaluation.
+    Does not insert into Supabase or perform duplicate checks.
+    Evaluation and storage happen inside the ML pipeline.
+    """
     try:
-        # Check if job exists and is open
-        job_response = supabase.table("job_postings").select("*").eq("id", job_id).eq("status", "open").execute()
+        # Optional: Verify job exists (ensures valid job_id)
+        job_response = (
+            supabase.table("job_postings").select("title").eq("id", job_id).execute()
+        )
         if not job_response.data:
-            raise HTTPException(status_code=404, detail="Job not found or not open for applications")
+            raise HTTPException(status_code=404, detail="Job not found")
 
-        # Check if candidate profile exists
-        candidate_response = supabase.table("candidates").select("*").eq("email", current_user.email).execute()
-        if not candidate_response.data:
-            raise HTTPException(status_code=400, detail="Candidate profile not found. Please complete your profile first.")
+        job_title = job_response.data[0].get("title", body.job_title)
 
-        candidate_id = candidate_response.data[0]['id']
+        # ✅ Trigger Celery task asynchronously
+        run_resume_evaluation.delay(
+            current_user.id,
+            body.candidate_name,
+            job_title,
+        )
 
-        # Check if already applied
-        existing_application = supabase.table("applications").select("*").eq("job_id", job_id).eq("candidate_id", candidate_id).execute()
-        if existing_application.data:
-            raise HTTPException(status_code=400, detail="You have already applied for this job")
-
-        # Fetch job title
-        job_data = job_response.data[0]
-        job_title = job_data.get('title', '')
-
-        # Create application
-        application_data = {
-            'job_id': job_id,
-            'candidate_id': candidate_id,
-            'title': job_title,
-            'availability': application.availability,
-            'cover_letter': application.cover_letter,
-            'resume_url': application.resume_url,
-            'additional_info': application.additional_info,
-            'screening_status': 'Under Review'
+        return {
+            "message": f"Resume evaluation started for {body.candidate_name} - {job_title}",
+            "job_id": job_id,
+            "candidate_id": body.candidate_id,
         }
-
-        response = supabase.table("applications").insert(application_data).execute()
-        if not response.data:
-            raise HTTPException(status_code=500, detail="Failed to submit application")
-
-        created_application = response.data[0]
-        return JobApplicationResponse(**created_application)
 
     except HTTPException:
         raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to apply for job: {str(e)}")
-
+        raise HTTPException(
+            status_code=500, detail=f"Failed to trigger evaluation: {str(e)}"
+        )
