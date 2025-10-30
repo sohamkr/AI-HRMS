@@ -162,7 +162,7 @@ from fastapi.responses import JSONResponse
 
 from app.redis_client import redis_client
 
-from app.routes import auth, hr, public, jobs, candidate, ai_interview, resume_parsing
+from app.routes import auth, hr, public, jobs, candidate, ai_interview, resume_parsing, serve
 
 async def lifespan(app: FastAPI):
     # Startup
@@ -223,6 +223,7 @@ app.include_router(jobs.router)
 app.include_router(candidate.router)
 app.include_router(resume_parsing.router)
 app.include_router(ai_interview.router) 
+app.include_router(serve.router) 
 @app.exception_handler(Exception)
 async def dev_exception_handler(request: Request, exc: Exception):
     """Custom exception handler for development to return detailed tracebacks."""
