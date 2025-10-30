@@ -1,8 +1,7 @@
 # app/routes/serve.py
 import os
 import logging
-from typing import List, Dict, Optional, Any
-from typing import Tuple
+from typing import List, Dict, Optional, Any, Tuple
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -24,11 +23,14 @@ router = APIRouter(prefix="/ml", tags=["Attrition Prediction"])
 
 # config
 SUPABASE_URL = os.getenv("SUPABASE_URL")
-SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
+SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_KEY")  # server key
 MODEL_PATH = os.getenv(
     "ATTRITION_MODEL_PATH",
     os.path.join(os.path.dirname(__file__), "..", "..", "ML_models", "employee_attrition", "models", "attrition.joblib")
 )
+
+# For Option A we use a new view name (v2) to avoid altering existing view with different types/casing.
+VIEW_NAME = os.getenv("ATTRITION_FEATURES_VIEW", "employee_attrition_features_v2")
 
 # global placeholders (initialized at startup)
 supabase: Optional[Client] = None
@@ -82,7 +84,7 @@ def startup():
             return
         saved = joblib.load(MODEL_PATH)
         MODEL = saved.get("model")
-        THRESHOLD = saved.get("threshold", THRESHOLD)
+        THRESHOLD = float(saved.get("threshold", THRESHOLD))
         if MODEL is None:
             logger.error("Loaded joblib but 'model' key missing")
         else:
@@ -102,7 +104,7 @@ def ensure_model():
 
 def ensure_supabase():
     if supabase is None:
-        raise HTTPException(status_code=503, detail="Supabase client not configured. Set SUPABASE_URL and SUPABASE_KEY in .env")
+        raise HTTPException(status_code=503, detail="Supabase client not configured. Set SUPABASE_URL and SUPABASE_SERVICE_KEY in .env")
 
 
 def _parse_supabase_response(res) -> Tuple[Optional[Any], Optional[Any]]:
@@ -150,15 +152,55 @@ def _parse_supabase_response(res) -> Tuple[Optional[Any], Optional[Any]]:
     return getattr(res, "data", None) or None, None
 
 
+def _normalize_view_row(row: Dict) -> Dict:
+    """
+    Convert a single row from the view (v2, lowercase names) into the expected model column names (capitalized).
+    Handles employeeid (uuid) -> EmployeeID (string) and provides defaults for missing columns.
+    """
+    # view columns (v2) — lowercase
+    mapping = {
+        "employeeid": "EmployeeID",
+        "age": "Age",
+        "gender": "Gender",
+        "maritalstatus": "MaritalStatus",
+        "department": "Department",
+        "jobrole": "JobRole",
+        "yearsatcompany": "YearsAtCompany",
+        "yearssincelastpromotion": "YearsSinceLastPromotion",
+        "monthlyincome": "MonthlyIncome",
+        "worklifebalance": "WorkLifeBalance",
+        "jobsatisfaction": "JobSatisfaction",
+        "performancerating": "PerformanceRating",
+        "commutedistance": "CommuteDistance",
+        "numberofcompaniesworked": "NumberOfCompaniesWorked",
+    }
+
+    out: Dict[str, Any] = {}
+    for old, new in mapping.items():
+        # prefer exact key (case-sensitive) then lowercased key if not found
+        if old in row:
+            val = row.get(old)
+        else:
+            # fallback: try uppercase/lower variants
+            val = row.get(old.lower(), row.get(old.upper(), None))
+
+        # cast employeeid (UUID) to string
+        if old == "employeeid" and val is not None:
+            out[new] = str(val)
+        else:
+            out[new] = val if val is not None else (0 if new not in ["EmployeeID", "Gender", "MaritalStatus", "Department", "JobRole"] else "Unknown")
+    return out
+
+
 def fetch_employee_rows_from_view() -> List[Dict]:
     """
-    Fetch all rows from view employee_attrition_features.
-    Returns list of dict rows (possibly empty).
+    Fetch all rows from view VIEW_NAME (v2).
+    Returns list of normalized dict rows (using model expected column names).
     Raises RuntimeError on Supabase-level errors.
     """
     ensure_supabase()
     try:
-        res = supabase.table("employee_attrition_features").select("*").execute()
+        res = supabase.table(VIEW_NAME).select("*").execute()
     except Exception as e:
         logger.exception("Supabase query failed (exception on execute): %s", e)
         raise RuntimeError(f"Supabase query failed: {e}")
@@ -167,13 +209,26 @@ def fetch_employee_rows_from_view() -> List[Dict]:
     if error:
         logger.error("Supabase returned an error when fetching features: %s", error)
         raise RuntimeError(f"Supabase fetch error: {error}")
-    return data or []
+
+    rows = data or []
+    normalized = []
+    for r in rows:
+        try:
+            nr = _normalize_view_row(r)
+            normalized.append(nr)
+        except Exception:
+            logger.exception("Failed to normalize row: %s", r)
+    return normalized
 
 
 def fetch_single_employee_from_view(employee_id: str) -> Optional[Dict]:
+    """
+    Fetch one employee (by UUID or string) from the VIEW_NAME (v2) and return a normalized row (model column names).
+    """
     ensure_supabase()
     try:
-        res = supabase.table("employee_attrition_features").select("*").eq("EmployeeID", employee_id).limit(1).execute()
+        # Query the v2 view using lowercase column name employeeid (UUID)
+        res = supabase.table(VIEW_NAME).select("*").eq("employeeid", employee_id).limit(1).execute()
     except Exception as e:
         logger.exception("Supabase single-employee query failed: %s", e)
         raise RuntimeError(f"Supabase single-employee query failed: {e}")
@@ -184,9 +239,14 @@ def fetch_single_employee_from_view(employee_id: str) -> Optional[Dict]:
         raise RuntimeError(f"Supabase fetch single error: {error}")
     if not data:
         return None
-    if isinstance(data, list):
-        return data[0] if data else None
-    return data
+
+    # data may be list-like or dict-like
+    row = data[0] if isinstance(data, list) else data
+    try:
+        return _normalize_view_row(row)
+    except Exception:
+        logger.exception("Failed to normalize single row: %s", row)
+        return None
 
 
 def insert_prediction_record(employee_id: str, prob: float, pred: int, model_version: str = "v1"):
@@ -241,15 +301,103 @@ def predict_attrition(employee: EmployeeInput):
 @router.get("/attrition_all/", summary="Predict attrition for all employees fetched from DB view")
 def attrition_all(store_results: bool = True):
     """
-    Fetch features from DB view 'employee_attrition_features', run predictions for all rows.
-    If store_results=True, inserts predictions into 'attrition_predictions'.
+    Fetch features from DB view VIEW_NAME, run predictions for all rows.
+    - prefer rows with most non-null features when duplicates exist
+    - filter out rows missing EmployeeID
     """
     ensure_model()
-    rows = fetch_employee_rows_from_view()
+    try:
+        rows = fetch_employee_rows_from_view()
+    except Exception as e:
+        logger.exception("Failed fetching employee rows from view: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
     if not rows:
         raise HTTPException(status_code=404, detail="No employee rows returned from view")
 
-    df = pd.DataFrame(rows)
+    # Normalize: rows are expected to already be normalized to model keys by fetch_employee_rows_from_view()
+    # But ensure each is a dict
+    rows = [r if isinstance(r, dict) else dict(r) for r in rows]
+
+    # helper that scores completeness: higher = better
+    def completeness_score(r: Dict) -> int:
+        score = 0
+        # fields that matter for model / identity; tweak weights if needed
+        fields_numeric = [
+            "Age", "YearsAtCompany", "YearsSinceLastPromotion", "MonthlyIncome",
+            "WorkLifeBalance", "JobSatisfaction", "PerformanceRating", "CommuteDistance",
+            "NumberOfCompaniesWorked"
+        ]
+        fields_text = ["Gender", "MaritalStatus", "Department", "JobRole"]
+
+        for f in fields_numeric:
+            v = r.get(f)
+            if v is None:
+                continue
+            # treat 0 or 0.0 as missing for scoring
+            try:
+                val = float(v)
+                if val != 0:
+                    score += 2  # numeric presence is valuable; give slightly higher weight
+            except Exception:
+                # if non-numeric but present, still count it
+                score += 1
+
+        for f in fields_text:
+            v = r.get(f)
+            if v is None:
+                continue
+            if isinstance(v, str) and v.strip() != "" and v.strip().lower() not in ("unknown", "null"):
+                score += 1
+
+        # bonus if PerformanceRating is high (indicates that row has proper HR data)
+        try:
+            pr = r.get("PerformanceRating")
+            if pr is not None and float(pr) > 0:
+                score += 1
+        except Exception:
+            pass
+
+        return score
+
+    # Deduplicate: keep the row with the highest completeness score per EmployeeID
+    dedupe_map: Dict[str, Dict] = {}
+    duplicates_total = 0
+    skipped_missing_eid = 0
+    for r in rows:
+        eid = r.get("EmployeeID") or r.get("employee_id") or r.get("employeeid")  # be robust to key variants
+        if eid is None or str(eid).strip() == "" or str(eid).lower() in ("unknown", "null"):
+            skipped_missing_eid += 1
+            logger.debug("Skipping row with missing/invalid EmployeeID during dedupe: %s", r)
+            continue
+        eid = str(eid)
+        score = completeness_score(r)
+        existing = dedupe_map.get(eid)
+        if existing is None:
+            dedupe_map[eid] = {**r, "__score": score}
+        else:
+            duplicates_total += 1
+            # compare scores, keep the row with higher score
+            existing_score = existing.get("__score", 0)
+            if score > existing_score:
+                dedupe_map[eid] = {**r, "__score": score}
+            # else keep existing
+
+    logger.info("Fetched %d rows from view, skipped %d with missing id, duplicates encountered %d, kept %d unique employees",
+                len(rows), skipped_missing_eid, duplicates_total, len(dedupe_map))
+
+    final_rows = []
+    for v in dedupe_map.values():
+        # remove helper score before making DataFrame
+        v.pop("__score", None)
+        final_rows.append(v)
+
+    if not final_rows:
+        raise HTTPException(status_code=404, detail="No valid employee rows after deduplication/filtering")
+
+    df = pd.DataFrame(final_rows)
+
+    # Model expects capitalized column names matching training: ensure they exist
     expected = [
         "EmployeeID", "Age", "Gender", "MaritalStatus", "Department", "JobRole",
         "YearsAtCompany", "YearsSinceLastPromotion", "MonthlyIncome", "WorkLifeBalance",
@@ -260,7 +408,18 @@ def attrition_all(store_results: bool = True):
         if col not in df.columns:
             df[col] = "Unknown" if col in ["EmployeeID", "Gender", "MaritalStatus", "Department", "JobRole"] else 0
 
-    employee_ids = df["EmployeeID"].astype(str).tolist()
+    # ensure EmployeeID exists and is string
+    if "EmployeeID" not in df.columns:
+        # try alternative keys
+        if "employeeid" in df.columns:
+            df["EmployeeID"] = df["employeeid"].astype(str)
+        elif "employee_id" in df.columns:
+            df["EmployeeID"] = df["employee_id"].astype(str)
+        else:
+            raise HTTPException(status_code=500, detail="Normalized data missing EmployeeID column")
+
+    df["EmployeeID"] = df["EmployeeID"].astype(str)
+    employee_ids = df["EmployeeID"].tolist()
     X = df.drop(columns=["EmployeeID"])
 
     try:
@@ -282,24 +441,29 @@ def attrition_all(store_results: bool = True):
     return {"count": len(results), "results": results}
 
 
+
 @router.get("/attrition/{employee_id}", summary="Get last saved prediction or compute live for a single employee")
 def attrition_for_employee(employee_id: str):
     ensure_supabase()
     # try last saved
     try:
-        res = supabase.table("attrition_predictions").select("*").eq("employee_id", employee_id).order("created_at", desc=True).limit(1).execute()
+        res = supabase.table("attrrition_predictions").select("*").eq("employee_id", employee_id).order("created_at", desc=True).limit(1).execute()
     except Exception as e:
+        # note: keep original behavior but handle error
         logger.exception("Supabase query for existing prediction failed: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        # continue to compute live prediction below
 
-    data, error = _parse_supabase_response(res)
-    if error:
-        logger.error("Supabase returned error when checking existing predictions: %s", error)
-    if data:
-        # return saved record
-        if isinstance(data, list):
-            return data[0] if data else {}
-        return data
+    # attempt to fetch saved prediction safely
+    try:
+        res = supabase.table("attrition_predictions").select("*").eq("employee_id", employee_id).order("created_at", desc=True).limit(1).execute()
+        data, error = _parse_supabase_response(res)
+        if data:
+            # return saved record
+            if isinstance(data, list):
+                return data[0] if data else {}
+            return data
+    except Exception as e:
+        logger.exception("Error while checking saved predictions: %s", e)
 
     # compute live
     ensure_model()
@@ -308,12 +472,16 @@ def attrition_for_employee(employee_id: str):
         raise HTTPException(status_code=404, detail="Employee not found in features view")
 
     df = pd.DataFrame([emp])
+    # the normalized row should have EmployeeID and model columns
     X = df.drop(columns=["EmployeeID"]) if "EmployeeID" in df.columns else df
 
     try:
         p = float(MODEL.predict_proba(X)[:, 1][0])
         pr = int(p >= THRESHOLD)
-        insert_prediction_record(employee_id=employee_id, prob=p, pred=pr)
+        try:
+            insert_prediction_record(employee_id=employee_id, prob=p, pred=pr)
+        except Exception:
+            logger.exception("Failed to insert live prediction record for %s", employee_id)
         return {"employee_id": employee_id, "attrition_probability": p, "attrition_prediction": pr}
     except Exception as e:
         logger.exception("Error predicting for employee_id %s: %s", employee_id, e)
@@ -328,11 +496,13 @@ def debug_supabase():
     """
     ensure_supabase()
     try:
-        res = supabase.table("employee_attrition_features").select("*").limit(1).execute()
+        # inspect the new view (v2)
+        res = supabase.table(VIEW_NAME).select("*").limit(3).execute()
     except Exception as e:
         return {"error": f"execute() threw exception: {e}"}
 
     return {
+        "view_name": VIEW_NAME,
         "repr": repr(res),
         "dir": sorted([a for a in dir(res) if not a.startswith("_")]),
         "data_attr": getattr(res, "data", None),
