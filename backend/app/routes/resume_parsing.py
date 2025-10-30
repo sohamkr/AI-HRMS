@@ -2,7 +2,7 @@ from fastapi import APIRouter, UploadFile, Form
 from datetime import datetime
 import shutil, os
 from supabase import create_client
-from ML_models.resume_parsing.pipeline import run_resume_parsing
+from ML_models.Resume_parsing.pipeline import run_resume_parsing
 from ML_models.ai_video_interview.utils import storage_utils
 
 router = APIRouter()

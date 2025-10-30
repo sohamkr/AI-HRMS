@@ -49,5 +49,5 @@ celery_app.autodiscover_tasks([
     "ML_models.resume_parsing"
 ])
 import ML_models.ai_video_interview.pipeline 
-import ML_models.resume_parsing.pipeline
+import ML_models.Resume_parsing.pipeline
 

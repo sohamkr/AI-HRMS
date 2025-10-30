@@ -1,4 +1,5 @@
-"use client";
+// app/employee/performance/page.tsx
+'use client';
 
 import { useEffect, useState } from "react";
 import { TrendingUp } from "lucide-react";
@@ -12,24 +13,29 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/simple-progress";
 import { useToast } from "@/hooks/use-toast";
-// removed local api usage for compute; we'll call backend directly with token
-// import { api } from "../../../lib/api";
 
-type EmployeeRow = { id: string; first_name: string; last_name: string; email?: string | null };
+// Types matching your performance_scores schema
+type EmployeeRow = {
+  id: string;
+  first_name: string;
+  last_name: string;
+  email?: string | null;
+  overall_avg?: number | null;
+};
 
 type Perf = {
   id: string;
   employee_id: string;
   reviewer_id: string;
-  review_period: string;
+  review_period: string | null;
   quality_score: number;
   productivity_score: number;
   teamwork_score: number;
   communication_score: number;
-  overall_score?: number;
-  overall_rating?: number; // in case your DB uses rating instead of score
+  overall_score: number;
   comments?: string | null;
-  created_at?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
 };
 
 export default function EmployeePerformancePage() {
@@ -39,20 +45,71 @@ export default function EmployeePerformancePage() {
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
 
-  // compute UI state
-  const [start, setStart] = useState<string>("2025-01-01");
-  const [end, setEnd] = useState<string>("2025-10-01");
-  const [computing, setComputing] = useState(false);
+  const [month, setMonth] = useState<string>("");
+  const [monthAvg, setMonthAvg] = useState<number | null>(null);
 
   useEffect(() => {
-    load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void load();
   }, []);
+
+  useEffect(() => {
+    if (!employee?.id) return;
+
+    const safeLoad = async () => {
+      try {
+        await load();
+      } catch (e) {
+        console.warn("safeLoad failed after realtime event", e);
+      }
+    };
+
+    const perfChannel = supabase
+      .channel(`public:perf_scores_employee_${employee.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "performance_scores" },
+        (payload) => {
+          console.info("[realtime/performance_scores] event received:", payload);
+          void safeLoad();
+        }
+      )
+      .subscribe();
+
+    const empChannel = supabase
+      .channel(`public:employees_${employee.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "employees" },
+        (payload) => {
+          console.info("[realtime/employees] event received:", payload);
+          void safeLoad();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      try {
+        perfChannel.unsubscribe();
+      } catch {
+        try {
+          // @ts-ignore
+          supabase.removeChannel?.(perfChannel);
+        } catch {}
+      }
+      try {
+        empChannel.unsubscribe();
+      } catch {
+        try {
+          // @ts-ignore
+          supabase.removeChannel?.(empChannel);
+        } catch {}
+      }
+    };
+  }, [employee?.id]);
 
   async function load() {
     setLoading(true);
     try {
-      // Prefer getUser() for current user
       const {
         data: { user },
         error: userErr,
@@ -77,10 +134,9 @@ export default function EmployeePerformancePage() {
         return;
       }
 
-      // Fetch employee row
       const { data: empRow, error: empErr } = await supabase
         .from("employees")
-        .select("id, first_name, last_name, email")
+        .select("id, first_name, last_name, email, overall_avg")
         .eq("email", email)
         .maybeSingle();
 
@@ -103,12 +159,11 @@ export default function EmployeePerformancePage() {
 
       setEmployee(empRow as EmployeeRow);
 
-      // Fetch performance records from supabase (canonical store)
+      // FIXED: Fetch and sort in JavaScript for reliable ordering
       const { data: recsRaw, error: recErr } = await supabase
         .from("performance_scores")
         .select("*")
-        .eq("employee_id", (empRow as EmployeeRow).id)
-        .order("created_at", { ascending: false });
+        .eq("employee_id", (empRow as EmployeeRow).id);
 
       if (recErr) {
         console.error("Error loading performance records:", recErr);
@@ -120,13 +175,29 @@ export default function EmployeePerformancePage() {
       }
 
       const recs = (recsRaw ?? []) as Perf[];
-      setRecords(recs);
+      
+      // FIXED: Sort in JavaScript for consistent, reliable ordering
+      const sortedRecs = recs.sort((a, b) => {
+        // Use created_at as the primary sort field (most recent first)
+        const dateA = a.created_at ? new Date(a.created_at).getTime() : 0;
+        const dateB = b.created_at ? new Date(b.created_at).getTime() : 0;
+        return dateB - dateA; // Descending order (newest first)
+      });
 
-      const avg =
-        recs.length > 0
-          ? recs.reduce((acc: number, r: any) => acc + (Number(r.overall_score ?? r.overall_rating ?? 0) || 0), 0) / recs.length
-          : 0;
-      setAvgOverall(avg);
+      setRecords(sortedRecs);
+
+      const empOverall = (empRow as EmployeeRow).overall_avg;
+      if (typeof empOverall === "number") {
+        setAvgOverall(empOverall);
+      } else {
+        const avg =
+          sortedRecs.length > 0
+            ? sortedRecs.reduce((acc: number, r: any) => acc + (Number(r.overall_score ?? 0) || 0), 0) / sortedRecs.length
+            : 0;
+        setAvgOverall(Math.round(avg));
+      }
+
+      setMonthAvg(null);
     } catch (err) {
       console.error("Unexpected error loading performance:", err);
       toast({ title: "Unexpected error", variant: "destructive" });
@@ -137,64 +208,46 @@ export default function EmployeePerformancePage() {
     }
   }
 
-  // Updated: recompute metrics via backend model (calls your FastAPI compute endpoint)
-  async function handleComputeMetrics(startDate: string, endDate: string) {
-    if (!employee) {
-      toast({ title: "No employee linked", variant: "destructive" });
+  function parseRecordDate(r: Perf) {
+    const dateStr = (r.review_period && String(r.review_period)) || (r.created_at && String(r.created_at));
+    if (!dateStr) return null;
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return null;
+    return d;
+  }
+
+  function computeMonthAverage(yyyyMm: string) {
+    if (!yyyyMm) return null;
+    const [yStr, mStr] = yyyyMm.split("-");
+    const year = Number(yStr);
+    const monthIndex = Number(mStr) - 1;
+    const monthStart = new Date(Date.UTC(year, monthIndex, 1));
+    const monthEnd = new Date(Date.UTC(year, monthIndex + 1, 0, 23, 59, 59, 999));
+
+    const filtered = records.filter((r) => {
+      const d = parseRecordDate(r);
+      if (!d) return false;
+      return d.getTime() >= monthStart.getTime() && d.getTime() <= monthEnd.getTime();
+    });
+
+    if (filtered.length === 0) return null;
+    const avg = filtered.reduce((acc, r) => acc + Number(r.overall_score ?? 0), 0) / filtered.length;
+    return Math.round(avg);
+  }
+
+  function handleShowMonthAvg() {
+    if (!month) {
+      setMonthAvg(null);
       return;
     }
+    const avg = computeMonthAverage(month);
+    setMonthAvg(avg);
+  }
 
-    try {
-      setComputing(true);
-      toast({ title: "Computing metrics..." });
-
-      // get access token from supabase session
-      const { data: sessionData } = await supabase.auth.getSession();
-      const token = sessionData?.session?.access_token;
-      if (!token) {
-        toast({ title: "No active session", variant: "destructive" });
-        setComputing(false);
-        return;
-      }
-
-      // Call your FastAPI backend endpoint directly (include bearer token)
-      const resp = await fetch("http://localhost:8000/api/performance/compute-metrics", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          employee_id: employee.id,
-          start: startDate,
-          end: endDate,
-          review_period: endDate,
-        }),
-      });
-
-      if (!resp.ok) {
-        const text = await resp.text();
-        console.error("Compute metrics failed:", resp.status, text);
-        toast({ title: "Compute failed", description: text, variant: "destructive" });
-        setComputing(false);
-        return;
-      }
-
-      const json = await resp.json();
-      toast({ title: "Metrics computed", description: "Results available in your history" });
-
-      // reload records to reflect newly inserted score
-      await load();
-
-      // optionally return the inserted result
-      return json;
-    } catch (err: any) {
-      console.error("computeMetrics error:", err);
-      toast({ title: "Compute failed", variant: "destructive" });
-      throw err;
-    } finally {
-      setComputing(false);
-    }
+  function toPct(overall: number) {
+    if (!Number.isFinite(overall)) return 0;
+    if (overall <= 5) return Math.round((overall / 5) * 100);
+    return Math.max(0, Math.min(100, Math.round(overall)));
   }
 
   return (
@@ -227,33 +280,31 @@ export default function EmployeePerformancePage() {
                 </div>
                 <div className="text-right">
                   <p className="text-sm text-slate-600">Average Overall</p>
-                  <p className="text-2xl font-semibold">{avgOverall.toFixed(1)}</p>
+                  <p className="text-2xl font-semibold">{avgOverall ?? 0}</p>
+                  <p className="text-xs text-slate-500">(Default overall — aggregated)</p>
                 </div>
               </div>
 
-              {/* Compute controls */}
               <div className="flex items-center gap-2">
-                <label className="text-sm text-slate-600">Start</label>
+                <label className="text-sm text-slate-600">Check month</label>
                 <input
-                  type="date"
-                  value={start}
-                  onChange={(e) => setStart(e.target.value)}
-                  className="border rounded px-2 py-1"
-                />
-                <label className="text-sm text-slate-600">End</label>
-                <input
-                  type="date"
-                  value={end}
-                  onChange={(e) => setEnd(e.target.value)}
+                  type="month"
+                  value={month}
+                  onChange={(e) => setMonth(e.target.value)}
                   className="border rounded px-2 py-1"
                 />
                 <button
-                  onClick={() => handleComputeMetrics(start, end)}
-                  disabled={computing}
-                  className="ml-2 bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700 disabled:opacity-50"
+                  onClick={() => handleShowMonthAvg()}
+                  className="ml-2 bg-gray-600 text-white px-3 py-1 rounded hover:bg-gray-700"
                 >
-                  {computing ? "Computing..." : "Compute Metrics"}
+                  Show Month Avg
                 </button>
+
+                {monthAvg !== null && (
+                  <div className="ml-4 text-sm">
+                    Month average: <strong>{monthAvg}</strong>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -263,18 +314,17 @@ export default function EmployeePerformancePage() {
                 ) : (
                   <div className="space-y-3">
                     {records.map((r) => {
-                      const overall = Number(r.overall_score ?? r.overall_rating ?? 0);
-                      // If your overall_score is already 0-100, mapping to pct should consider that.
-                      // The original code used (overall / 5) * 100 — keep that if your scale is 0-5.
-                      // Here we assume overall is 0-100 and map to 0-100 pct directly.
-                      const pct = Math.max(0, Math.min(100, overall));
+                      const overall = Number(r.overall_score ?? 0);
+                      const pct = toPct(overall);
+                      const periodDisplay =
+                        r.review_period ?? (r.created_at ? new Date(r.created_at).toISOString().slice(0, 10) : "—");
+                      const createdDisplay = r.created_at ? new Date(r.created_at).toLocaleDateString() : "";
+
                       return (
                         <div key={r.id} className="p-3 border rounded-lg">
                           <div className="flex items-center justify-between">
-                            <div className="text-sm font-semibold">Period: {r.review_period}</div>
-                            <div className="text-sm text-slate-500">
-                              {r.created_at ? new Date(r.created_at).toLocaleDateString() : ""}
-                            </div>
+                            <div className="text-sm font-semibold">Period: {periodDisplay}</div>
+                            <div className="text-sm text-slate-500">{createdDisplay}</div>
                           </div>
 
                           <div className="mt-2 text-sm text-slate-700">

@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 load_dotenv()
-from app.routes import auth, hr, public, jobs, candidate, ai_interview, resume_parsing
+from app.routes import auth, hr, public, jobs, candidate, ai_interview, resume_parsing, serve
 
 
 
@@ -64,6 +64,7 @@ app.include_router(jobs.router)
 app.include_router(candidate.router)
 app.include_router(ai_interview.router)  
 app.include_router(resume_parsing.router, prefix="/resume", tags=["Resume Parsing"])
+app.include_router(serve.router) 
 
 
 # ---------------------------------------------------

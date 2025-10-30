@@ -99,12 +99,12 @@ export default function ProfilePage() {
   async function handleSaveChanges() {
     if (!employee) return;
     try {
-      const updates = {
-        first_name: editData.first_name,
-        last_name: editData.last_name,
-        phone: editData.phone,
-        role: editData.role,
-        date_of_joining: editData.date_of_joining,
+      // Build updates but intentionally OMIT role and date_of_joining to prevent changes
+      const updates: any = {
+        first_name: editData.first_name ?? employee.first_name,
+        last_name: editData.last_name ?? employee.last_name,
+        phone: editData.phone ?? employee.phone ?? null,
+        // role and date_of_joining intentionally excluded for immutability
       };
 
       const { error } = await supabase.from('employees').update(updates).eq('id', employee.id);
@@ -112,6 +112,7 @@ export default function ProfilePage() {
 
       toast({ title: 'Profile updated successfully 🎉' });
       setEditMode(false);
+      // reload to ensure canonical state
       await loadEmployeeProfile();
     } catch (err) {
       console.error('Error updating profile:', err);
@@ -161,11 +162,17 @@ export default function ProfilePage() {
   };
 
   const hasExtraDetails =
-    employee?.age ||
-    employee?.gender ||
-    employee?.marital_status ||
-    employee?.distance_km ||
-    employee?.previous_companies_count;
+    Boolean(employee?.age) ||
+    Boolean(employee?.gender) ||
+    Boolean(employee?.marital_status) ||
+    employee?.distance_km != null ||
+    employee?.previous_companies_count != null;
+
+  // Cancel editing: discard local edits and reset to loaded employee values
+  function handleCancelEdit() {
+    setEditMode(false);
+    if (employee) setEditData(employee as Partial<EmployeeRow>);
+  }
 
   return (
     <div className="space-y-6">
@@ -178,24 +185,26 @@ export default function ProfilePage() {
         <div className="flex gap-2">
           {!loading && (
             <>
-              <Button onClick={() => setEditMode((p) => !p)} variant="default">
-                {editMode ? (
-                  <>
-                    <Save className="w-4 h-4 mr-2" /> Save Changes
-                  </>
-                ) : (
-                  <>
+              {!editMode ? (
+                <>
+                  <Button onClick={() => setEditMode(true)} variant="default">
                     <Edit className="w-4 h-4 mr-2" /> Edit
-                  </>
-                )}
-              </Button>
-              {!hasExtraDetails && !showExtraForm && (
-                <Button
-                  onClick={() => setShowExtraForm(true)}
-                  className="bg-blue-600 hover:bg-blue-700"
-                >
-                  <Info className="w-4 h-4 mr-2" /> Fill Extra Details
-                </Button>
+                  </Button>
+                  {!hasExtraDetails && !showExtraForm && (
+                    <Button onClick={() => setShowExtraForm(true)} className="bg-blue-600 hover:bg-blue-700">
+                      <Info className="w-4 h-4 mr-2" /> Fill Extra Details
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Button onClick={() => void handleSaveChanges()} className="bg-green-600 hover:bg-green-700">
+                    <Save className="w-4 h-4 mr-2" /> Save Changes
+                  </Button>
+                  <Button variant="ghost" onClick={handleCancelEdit}>
+                    <X className="w-4 h-4 mr-2" /> Cancel
+                  </Button>
+                </>
               )}
             </>
           )}
@@ -260,22 +269,21 @@ export default function ProfilePage() {
                 </div>
                 <div>
                   <label className="font-medium">Role</label>
+                  {/* role is read-only: show disabled input in edit mode and plain text otherwise */}
                   {editMode ? (
-                    <Input
-                      value={String(editData.role ?? '')}
-                      onChange={(e) => handleChange('role', e.target.value)}
-                    />
+                    <Input value={String(employee.role ?? '')} disabled />
                   ) : (
                     <p>{employee.role || '—'}</p>
                   )}
                 </div>
                 <div>
                   <label className="font-medium">Date of Joining</label>
+                  {/* date_of_joining is read-only */}
                   {editMode ? (
                     <Input
                       type="date"
-                      value={String(editData.date_of_joining ?? '')}
-                      onChange={(e) => handleChange('date_of_joining', e.target.value)}
+                      value={employee.date_of_joining ? String(employee.date_of_joining).slice(0, 10) : ''}
+                      disabled
                     />
                   ) : (
                     <p>
@@ -389,7 +397,7 @@ export default function ProfilePage() {
                     >
                       <Save className="w-4 h-4 mr-2" /> Save Details
                     </Button>
-                    <Button variant="ghost" onClick={() => setShowExtraForm(false)}>
+                    <Button variant="ghost" onClick={() => { setShowExtraForm(false); setExtraData(employee ?? {}); }}>
                       <X className="w-4 h-4 mr-2" /> Cancel
                     </Button>
                   </div>

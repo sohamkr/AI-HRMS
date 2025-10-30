@@ -3,7 +3,7 @@ from datetime import datetime
 from pathlib import Path
 from supabase import create_client
 from ML_models.ai_video_interview.utils.queue_utils import celery_app
-from ML_models.resume_parsing.resume_matcher import parse_resume  # ✅ your resume parser
+from ML_models.Resume_parsing.resume_matcher import parse_resume  # ✅ your resume parser
 
 # === Supabase Client ===
 SUPABASE_URL: str = os.environ.get("SUPABASE_URL")

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import {
   Card,
@@ -9,7 +9,6 @@ import {
   CardDescription,
   CardContent,
 } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/hooks/use-toast';
@@ -40,9 +39,8 @@ export default function EmployeeCompanyReviewsPage() {
   const [companyRating, setCompanyRating] = useState<number | ''>('');
   const [feedback, setFeedback] = useState<string>('');
 
-  // reviews loaded
+  // reviews loaded (only the current employee's reviews)
   const [myReviews, setMyReviews] = useState<ReviewRow[]>([]);
-  const [allReviews, setAllReviews] = useState<ReviewRow[]>([]);
 
   useEffect(() => {
     void loadInitial();
@@ -84,7 +82,7 @@ export default function EmployeeCompanyReviewsPage() {
       const empId = (empData as any).id;
       setEmployeeId(empId);
 
-      // 3. load my reviews
+      // 3. load my reviews only
       const { data: myRevData, error: myRevErr } = await supabase
         .from('company_reviews')
         .select('*')
@@ -93,17 +91,7 @@ export default function EmployeeCompanyReviewsPage() {
 
       if (myRevErr) console.warn('my reviews fetch:', myRevErr);
 
-      // 4. load all reviews (company-wide = all rows)
-      const { data: allRevData, error: allRevErr } = await supabase
-        .from('company_reviews')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(1000);
-
-      if (allRevErr) console.warn('all reviews fetch:', allRevErr);
-
       setMyReviews((myRevData ?? []) as ReviewRow[]);
-      setAllReviews((allRevData ?? []) as ReviewRow[]);
     } catch (err) {
       console.error('loadInitial error', err);
       toast({ title: 'Error', description: 'Failed to load reviews', variant: 'destructive' });
@@ -111,32 +99,6 @@ export default function EmployeeCompanyReviewsPage() {
       setLoading(false);
     }
   }
-
-  // aggregated company stats across all reviews
-  const companyAggregates = useMemo(() => {
-    if (!allReviews || allReviews.length === 0) {
-      return {
-        count: 0,
-        avgWorklife: 0,
-        avgJobSat: 0,
-        avgRating: 0,
-      };
-    }
-    const count = allReviews.length;
-    const avgWorklife =
-      allReviews.reduce((s, r) => s + (Number(r.worklife_score ?? 0) || 0), 0) / count;
-    const avgJobSat =
-      allReviews.reduce((s, r) => s + (Number(r.job_satisfaction_score ?? 0) || 0), 0) / count;
-    const avgRating =
-      allReviews.reduce((s, r) => s + (Number(r.company_rating ?? 0) || 0), 0) / count;
-
-    return {
-      count,
-      avgWorklife,
-      avgJobSat,
-      avgRating,
-    };
-  }, [allReviews]);
 
   async function handleSubmitReview(e?: React.FormEvent) {
     if (e) e.preventDefault();
@@ -184,7 +146,6 @@ export default function EmployeeCompanyReviewsPage() {
       // optimistic update
       const inserted = (data ?? [])[0] as ReviewRow;
       setMyReviews((prev) => [inserted, ...prev]);
-      setAllReviews((prev) => [inserted, ...prev]);
     } catch (err) {
       console.error('submit error', err);
       toast({ title: 'Error', description: 'Failed to submit review', variant: 'destructive' });
@@ -262,22 +223,7 @@ export default function EmployeeCompanyReviewsPage() {
         </CardContent>
       </Card>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Card>
-          <CardHeader>
-            <CardTitle>Company summary</CardTitle>
-            <CardDescription>Aggregates from all reviews</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2 text-sm">
-              <div><strong>Reviews</strong>: {companyAggregates.count}</div>
-              <div><strong>Avg Work-life</strong>: {companyAggregates.avgWorklife ? companyAggregates.avgWorklife.toFixed(2) : '—'}</div>
-              <div><strong>Avg Job Sat.</strong>: {companyAggregates.avgJobSat ? companyAggregates.avgJobSat.toFixed(2) : '—'}</div>
-              <div><strong>Avg Rating</strong>: {companyAggregates.avgRating ? companyAggregates.avgRating.toFixed(2) : '—'}</div>
-            </div>
-          </CardContent>
-        </Card>
-
+      <div>
         <Card>
           <CardHeader>
             <CardTitle>Your recent reviews</CardTitle>
@@ -296,30 +242,6 @@ export default function EmployeeCompanyReviewsPage() {
                     {r.feedback && <div className="mt-2 text-sm text-slate-700">{r.feedback}</div>}
                   </div>
                 ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Recent feedbacks</CardTitle>
-            <CardDescription>Public feedback snippets from employees</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {allReviews.filter(r => r.feedback).length === 0 ? (
-              <div className="text-sm text-slate-500">No feedbacks yet.</div>
-            ) : (
-              <div className="space-y-2">
-                {allReviews
-                  .filter((r) => r.feedback)
-                  .slice(0, 5)
-                  .map((r) => (
-                    <div key={r.id} className="border rounded p-3 text-sm">
-                      <div className="text-xs text-slate-500">{r.created_at ? format(new Date(r.created_at), 'dd MMM yyyy') : ''}</div>
-                      <div className="mt-1 line-clamp-3">{r.feedback}</div>
-                    </div>
-                  ))}
               </div>
             )}
           </CardContent>

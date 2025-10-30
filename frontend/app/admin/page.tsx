@@ -43,6 +43,12 @@ type PerfRow = {
   created_at?: string;
 };
 
+type AttritionRow = {
+  employee_id: string;
+  attrition_probability: number;
+  attrition_prediction: number;
+};
+
 export default function AdminDashboard() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
@@ -66,6 +72,9 @@ export default function AdminDashboard() {
   const [recentAttendance, setRecentAttendance] = useState<AttendanceRow[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
 
+  // new: attrition state
+  const [attritionData, setAttritionData] = useState<AttritionRow[]>([]);
+
   useEffect(() => {
     void loadAdminDashboard();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -82,10 +91,17 @@ export default function AdminDashboard() {
     return `${y}-${m}-01`;
   }
 
+  // helper: risk color classes
+  function riskColor(prob: number) {
+    if (prob >= 0.7) return 'bg-red-50/80 border-red-200 text-red-700';
+    if (prob >= 0.4) return 'bg-yellow-50/80 border-yellow-200 text-yellow-700';
+    return 'bg-green-50/80 border-green-200 text-green-700';
+  }
+
   async function loadAdminDashboard() {
     setLoading(true);
     try {
-      // Fetch employees, payroll (we'll compute monthly payroll from employees.salary), performance_reviews(not used directly), recent attendance
+      // Fetch employees, attendance, performance rows
       const [
         { data: employeesData, error: empErr },
         { data: attendanceRecentData, error: attErr },
@@ -204,7 +220,7 @@ export default function AdminDashboard() {
         top3 = Array.from(map.values()).sort((a, b) => b.avgScore - a.avgScore).slice(0, 3);
       }
 
-      // update states
+      // update states for employees/perf/attendance
       setEmployees(employeesArr);
       setStats({
         totalEmployees: totalEmployees,
@@ -218,6 +234,25 @@ export default function AdminDashboard() {
       });
       setRecentAttendance(attendanceArr);
       setTopPerformersWeek(top3);
+
+      // -------------------------
+      // NEW: Fetch attrition predictions from backend
+      // -------------------------
+      // Use NEXT_PUBLIC_API_URL if you have it set, otherwise fallback to localhost
+      const API_BASE = (process.env.NEXT_PUBLIC_API_URL as string) ?? 'http://127.0.0.1:8000';
+      try {
+        const resp = await fetch(`${API_BASE}/ml/attrition_all/?store_results=false`);
+        if (resp.ok) {
+          const json = await resp.json();
+          // expected shape: { count: number, results: [{ employee_id, attrition_probability, attrition_prediction }, ...] }
+          const rows = (json?.results ?? []) as AttritionRow[];
+          setAttritionData(rows);
+        } else {
+          console.error('Attrition API returned non-OK:', resp.status, resp.statusText);
+        }
+      } catch (e) {
+        console.error('Failed to fetch attrition data:', e);
+      }
     } catch (err) {
       console.error('Unexpected error loading admin dashboard:', err);
       toast({
@@ -349,6 +384,46 @@ export default function AdminDashboard() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Attrition Predictions card (NEW) */}
+      <Card className="border-slate-200">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <TrendingUp className="text-rose-600" /> Employee Attrition Risk
+          </CardTitle>
+          <CardDescription>Predicted likelihood of employees leaving (AI-driven)</CardDescription>
+        </CardHeader>
+        <CardContent>
+          {attritionData.length === 0 ? (
+            <p className="text-sm text-slate-500 text-center py-8">No attrition predictions available yet.</p>
+          ) : (
+            <div className="space-y-3">
+              {attritionData
+                .slice(0, 10) // show top 10; remove slice to show all
+                .map((a) => {
+                  const emp = employees.find((e) => e.id === a.employee_id);
+                  const name = emp ? `${emp.first_name} ${emp.last_name}` : a.employee_id;
+                  const risk = a.attrition_probability ?? 0;
+                  const riskText = risk >= 0.7 ? 'High Risk' : risk >= 0.4 ? 'Medium Risk' : 'Low Risk';
+                  return (
+                    <div
+                      key={a.employee_id}
+                      className={`flex justify-between items-center border rounded-lg p-3 hover:bg-slate-50 ${riskColor(
+                        risk
+                      )}`}
+                    >
+                      <div>
+                        <p className="font-semibold text-slate-900">{name}</p>
+                        <p className="text-xs">{riskText}</p>
+                      </div>
+                      <Badge variant="outline">{(risk * 100).toFixed(1)}%</Badge>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Assign Task Section */}
       <Card className="border-slate-200">
